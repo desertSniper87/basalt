@@ -1091,6 +1091,24 @@ function App() {
           : openSession.saveState === 'error'
             ? 'Save failed'
             : 'Ready'
+  const systemStatuses = [
+    loading
+      ? 'Loading saved vault…'
+      : vaultRoot
+        ? 'Vault remembered'
+        : 'No vault selected yet',
+    workspaceLoading
+      ? 'Background indexing: scanning vault'
+      : workspaceReady
+        ? `Index ready: ${noteCount} items`
+        : 'Index idle',
+    recoverableDrafts.length > 0
+      ? `Recovered drafts: ${recoverableDrafts.length} need review`
+      : 'Recovery clear',
+    openSession.note
+      ? `Editor: ${saveStateLabel}`
+      : 'Editor: no note open',
+  ]
 
   return (
     <main className="app-shell">
@@ -1103,14 +1121,9 @@ function App() {
         </p>
 
         <div className="status-strip" aria-live="polite">
-          <span>{loading ? 'Loading saved vault…' : 'Workspace bootstrap ready'}</span>
-          <span>
-            {workspaceLoading
-              ? 'Scanning vault…'
-              : vaultRoot
-                ? 'Vault remembered'
-                : 'No vault selected yet'}
-          </span>
+          {systemStatuses.map((status) => (
+            <span key={status}>{status}</span>
+          ))}
         </div>
       </section>
 
@@ -1243,6 +1256,19 @@ function App() {
           <div className="panel-heading">
             <p className="card-label">Editor shell</p>
             <span>{openSession.note ? saveStateLabel : 'No note open'}</span>
+          </div>
+          <div className="editor-status-strip" aria-live="polite">
+            <span>{workspaceLoading ? 'Index catching up' : 'Index idle'}</span>
+            <span>
+              {recoverableDrafts.length > 0
+                ? `${recoverableDrafts.length} recovered draft${recoverableDrafts.length === 1 ? '' : 's'} pending`
+                : 'No recovered drafts pending'}
+            </span>
+            <span>
+              {openSession.conflictMessage
+                ? 'External or recovered state needs review'
+                : 'Session in sync'}
+            </span>
           </div>
 
           {openSession.note ? (

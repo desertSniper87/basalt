@@ -79,6 +79,22 @@
   font-size: 0.92rem;
 }
 
+.editor-status-strip {
+  display: flex;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
+
+.editor-status-strip span {
+  padding: 0.48rem 0.75rem;
+  border-radius: 999px;
+  background: rgba(240, 233, 223, 0.65);
+  border: 1px solid rgba(50, 44, 38, 0.08);
+  color: var(--heading-color);
+  font-size: 0.85rem;
+}
+
 .picker-card {
   padding: 2rem;
   border-radius: 28px;

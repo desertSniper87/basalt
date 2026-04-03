@@ -434,8 +434,8 @@
   Effort: S
   Blocks: Conflict Detection and Review Flow
 
-- [ ] **Show recovery and indexing status indicators**
-  Description: Surface states such as recovered draft available, all changes saved, index catching up, and external change detected so users understand system state during background work
+- [x] **Show recovery and indexing status indicators**
+  Description: The shell now surfaces recovered-draft counts, current save state, and whether the vault index/scan is catching up so background state is visible during editing
   Area: frontend
   Priority: P1
   Effort: S
