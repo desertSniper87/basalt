@@ -87,7 +87,7 @@
   Effort: S
   Blocks: Editor
 
-- [ ] **Build Rust/Tauri command: write note file**
+- [x] **Build Rust/Tauri command: write note file**
   Description: Write updated markdown content back to disk atomically
   Area: backend
   Priority: P0
@@ -348,7 +348,7 @@
   Effort: L
   Blocks: all editor features
 
-- [ ] **Wire editor to load note content from disk on selection**
+- [x] **Wire editor to load note content from disk on selection**
   Area: frontend
   Priority: P0
   Effort: S
@@ -360,8 +360,8 @@
   Effort: M
   Blocks: Conflict Detection and Review Flow, Auto-Save
 
-- [ ] **Wire editor to auto-save on change (debounced)**
-  Description: Save to disk ~500ms after last keystroke; no manual save button needed
+- [x] **Wire editor to auto-save on change (debounced)**
+  Description: Raw markdown editing now saves through the write-note command roughly 500ms after the latest change; richer document-session durability still has follow-up tasks
   Area: frontend
   Priority: P0
   Effort: S

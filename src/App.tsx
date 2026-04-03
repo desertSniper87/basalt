@@ -28,6 +28,8 @@ type NoteDocument = {
   content: string
 }
 
+type SaveState = 'idle' | 'dirty' | 'saving' | 'saved' | 'error'
+
 async function readVaultRoot(): Promise<string | null> {
   try {
     const value = await store.get<string>(VAULT_ROOT_KEY)
@@ -62,6 +64,20 @@ async function loadNoteDocument(
   notePath: string,
 ): Promise<NoteDocument> {
   return invoke<NoteDocument>('read_note', { vaultRoot, notePath })
+}
+
+async function saveNoteDocument(
+  vaultRoot: string,
+  notePath: string,
+  content: string,
+): Promise<NoteDocument> {
+  return invoke<NoteDocument>('write_note', {
+    vaultRoot,
+    payload: {
+      notePath,
+      content,
+    },
+  })
 }
 
 function flattenTree(nodes: TreeNode[]): number {
@@ -125,6 +141,8 @@ function App() {
   const [tree, setTree] = useState<TreeNode[]>([])
   const [activeNotePath, setActiveNotePath] = useState<string | null>(null)
   const [activeNote, setActiveNote] = useState<NoteDocument | null>(null)
+  const [draftContent, setDraftContent] = useState('')
+  const [saveState, setSaveState] = useState<SaveState>('idle')
 
   useEffect(() => {
     let cancelled = false
@@ -207,6 +225,8 @@ function App() {
 
         if (!initialState.activeNotePath) {
           setActiveNote(null)
+          setDraftContent('')
+          setSaveState('idle')
           return
         }
 
@@ -217,6 +237,8 @@ function App() {
 
         if (!cancelled) {
           setActiveNote(document)
+          setDraftContent(document.content)
+          setSaveState('idle')
         }
       } catch (cause) {
         if (!cancelled) {
@@ -228,6 +250,8 @@ function App() {
           setTree([])
           setActiveNotePath(null)
           setActiveNote(null)
+          setDraftContent('')
+          setSaveState('error')
         }
       } finally {
         if (!cancelled) {
@@ -253,6 +277,8 @@ function App() {
     try {
       const document = await loadNoteDocument(vaultRoot, notePath)
       setActiveNote(document)
+      setDraftContent(document.content)
+      setSaveState('idle')
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -264,9 +290,59 @@ function App() {
     }
   }
 
+  useEffect(() => {
+    if (!activeNote || !vaultRoot) {
+      return
+    }
+
+    if (draftContent === activeNote.content) {
+      return
+    }
+
+    setSaveState((current) => (current === 'saving' ? current : 'dirty'))
+
+    const timeoutId = window.setTimeout(() => {
+      setSaveState('saving')
+
+      void (async () => {
+        try {
+          const savedDocument = await saveNoteDocument(
+            vaultRoot,
+            activeNote.path,
+            draftContent,
+          )
+          setActiveNote(savedDocument)
+          setDraftContent(savedDocument.content)
+          setSaveState('saved')
+        } catch (cause) {
+          setSaveState('error')
+          setError(
+            cause instanceof Error
+              ? cause.message
+              : 'Unable to save the current note.',
+          )
+        }
+      })()
+    }, 500)
+
+    return () => {
+      window.clearTimeout(timeoutId)
+    }
+  }, [activeNote, draftContent, vaultRoot])
+
   const workspaceReady = Boolean(vaultRoot && tree.length > 0)
   const noteCount = flattenTree(tree.filter((node) => node.kind === 'directory')) +
     tree.filter((node) => node.kind === 'note').length
+  const saveStateLabel =
+    saveState === 'dirty'
+      ? 'Unsaved changes'
+      : saveState === 'saving'
+        ? 'Saving…'
+        : saveState === 'saved'
+          ? 'All changes saved'
+          : saveState === 'error'
+            ? 'Save failed'
+            : 'Ready'
 
   return (
     <main className="app-shell">
@@ -357,13 +433,21 @@ function App() {
         <section className="editor-panel">
           <div className="panel-heading">
             <p className="card-label">Editor shell</p>
-            <span>{activeNote ? activeNote.path : 'No note open'}</span>
+            <span>{activeNote ? saveStateLabel : 'No note open'}</span>
           </div>
 
           {activeNote ? (
             <article className="note-surface">
               <h2>{activeNote.title}</h2>
-              <pre>{activeNote.content}</pre>
+              <p className="note-meta">{activeNote.path}</p>
+              <textarea
+                className="note-editor"
+                value={draftContent}
+                onChange={(event) => {
+                  setDraftContent(event.target.value)
+                }}
+                spellCheck={false}
+              />
             </article>
           ) : (
             <p className="workspace-placeholder">

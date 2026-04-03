@@ -170,14 +170,30 @@
   margin-bottom: 1rem;
 }
 
-.note-surface pre {
-  margin: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+.note-meta {
+  margin-bottom: 1rem;
+  color: var(--muted);
+  font-size: 0.9rem;
+  font-family: var(--mono-font);
+}
+
+.note-editor {
+  width: 100%;
+  min-height: 360px;
+  border: 1px solid rgba(50, 44, 38, 0.12);
+  border-radius: 18px;
+  padding: 1rem;
+  background: #fcfaf5;
+  color: var(--heading-color);
   font-family: var(--mono-font);
   font-size: 0.94rem;
   line-height: 1.6;
-  color: var(--heading-color);
+  resize: vertical;
+}
+
+.note-editor:focus {
+  outline: 2px solid rgba(32, 71, 62, 0.25);
+  border-color: rgba(32, 71, 62, 0.35);
 }
 
 .vault-path {

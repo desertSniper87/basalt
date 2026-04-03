@@ -1,6 +1,7 @@
 use serde::Serialize;
 use std::{
   fs,
+  io::Write,
   path::{Component, Path, PathBuf},
 };
 
@@ -33,6 +34,13 @@ struct InitialState {
 struct NoteDocument {
   path: String,
   title: String,
+  content: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WriteNotePayload {
+  note_path: String,
   content: String,
 }
 
@@ -92,6 +100,14 @@ fn resolve_note_path(root: &Path, note_path: &str) -> Result<PathBuf, String> {
   }
 
   Ok(canonical)
+}
+
+fn note_title_from_path(path: &Path) -> String {
+  path
+    .file_stem()
+    .and_then(|stem| stem.to_str())
+    .map(|stem| stem.to_string())
+    .unwrap_or_else(|| "Untitled note".into())
 }
 
 fn collect_tree(root: &Path, current_dir: &Path) -> Result<Vec<TreeNode>, String> {
@@ -177,16 +193,53 @@ fn read_note(vault_root: String, note_path: String) -> Result<NoteDocument, Stri
   }
 
   let content = fs::read_to_string(&resolved).map_err(|error| error.to_string())?;
-  let title = resolved
-    .file_stem()
-    .and_then(|stem| stem.to_str())
-    .map(|stem| stem.to_string())
-    .unwrap_or_else(|| "Untitled note".into());
+  let title = note_title_from_path(&resolved);
 
   Ok(NoteDocument {
     path: relative_vault_path(&root, &resolved)?,
     title,
     content,
+  })
+}
+
+#[tauri::command]
+fn write_note(
+  vault_root: String,
+  payload: WriteNotePayload,
+) -> Result<NoteDocument, String> {
+  let root = ensure_vault_root(&vault_root)?;
+  let resolved = resolve_note_path(&root, &payload.note_path)?;
+
+  if !is_markdown_file(&resolved) {
+    return Err("Only markdown notes can be saved.".into());
+  }
+
+  let parent = resolved
+    .parent()
+    .ok_or_else(|| "Unable to resolve the note parent directory.".to_string())?;
+
+  let temp_path = parent.join(format!(
+    ".{}.tmp",
+    resolved
+      .file_name()
+      .and_then(|name| name.to_str())
+      .unwrap_or("note")
+  ));
+
+  {
+    let mut temp_file = fs::File::create(&temp_path).map_err(|error| error.to_string())?;
+    temp_file
+      .write_all(payload.content.as_bytes())
+      .map_err(|error| error.to_string())?;
+    temp_file.sync_all().map_err(|error| error.to_string())?;
+  }
+
+  fs::rename(&temp_path, &resolved).map_err(|error| error.to_string())?;
+
+  Ok(NoteDocument {
+    path: relative_vault_path(&root, &resolved)?,
+    title: note_title_from_path(&resolved),
+    content: payload.content,
   })
 }
 
@@ -208,7 +261,8 @@ pub fn run() {
     .invoke_handler(tauri::generate_handler![
       get_initial_state,
       list_directory_tree,
-      read_note
+      read_note,
+      write_note
     ])
     .run(tauri::generate_context!())
     .expect("error while running tauri application");
