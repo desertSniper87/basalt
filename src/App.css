@@ -216,6 +216,20 @@
   margin-bottom: 1rem;
 }
 
+.note-breadcrumb {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0 0 0.8rem;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+
+.breadcrumb-separator {
+  margin-right: 0.4rem;
+  color: rgba(50, 44, 38, 0.45);
+}
+
 .note-meta {
   margin-bottom: 1rem;
   color: var(--muted);

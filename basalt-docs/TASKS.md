@@ -495,14 +495,14 @@
   Priority: P1
   Effort: M
 
-- [ ] **Show sibling notes as navigation chips near note title**
-  Description: If `sibling: UDP` is in frontmatter, render a clickable "↔ UDP" chip at the top of the note
+- [x] **Show sibling notes as navigation chips near note title**
+  Description: If `sibling` is set in frontmatter, the editor now renders a clickable sibling chip near the note title when a matching note exists in the current tree
   Area: frontend
   Priority: P1
   Effort: S
 
-- [ ] **Show breadcrumb trail reflecting folder path**
-  Description: e.g. `protocol › transmission control › window size`
+- [x] **Show breadcrumb trail reflecting folder path**
+  Description: The editor header now shows the active note path as a breadcrumb trail, e.g. `protocol › transmission control › window size`
   Area: frontend
   Priority: P1
   Effort: S

@@ -420,6 +420,17 @@ function parentDirectoryPathForNote(notePath: string | null): string {
   return `/${segments.slice(0, -1).join('/')}`
 }
 
+function breadcrumbParts(notePath: string | null): string[] {
+  if (!notePath || notePath === '/') {
+    return []
+  }
+
+  return notePath
+    .split('/')
+    .filter(Boolean)
+    .map((segment) => segment.replace(/\.md$/i, ''))
+}
+
 function TreeBranch(props: {
   nodes: TreeNode[]
   activeNotePath: string | null
@@ -588,6 +599,7 @@ function App() {
     noteView?.fields.sibling.trim()
       ? findNotePathByTitle(tree, noteView.fields.sibling)
       : null
+  const activeBreadcrumb = breadcrumbParts(activeNotePath)
   const handleKeyboardNewNote = useEffectEvent(() => {
     void handleCreateNote(parentDirectoryPathForNote(activeNotePath))
   })
@@ -1352,6 +1364,16 @@ function App() {
 
           {openSession.note ? (
             <article className="note-surface">
+              {activeBreadcrumb.length > 0 ? (
+                <p className="note-breadcrumb" aria-label="Note path">
+                  {activeBreadcrumb.map((segment, index) => (
+                    <span key={`${segment}-${index}`}>
+                      {index > 0 ? <span className="breadcrumb-separator">›</span> : null}
+                      <span>{segment}</span>
+                    </span>
+                  ))}
+                </p>
+              ) : null}
               <h2>{openSession.note.title}</h2>
               <p className="note-meta">{openSession.note.path}</p>
               {openSession.conflictMessage ? (
