@@ -1,3 +1,7 @@
+use notify::{
+  event::{CreateKind, ModifyKind, RemoveKind, RenameMode},
+  EventKind, RecommendedWatcher, RecursiveMode, Watcher,
+};
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::{
@@ -5,9 +9,10 @@ use std::{
   fs,
   io::Write,
   path::{Component, Path, PathBuf},
+  sync::Mutex,
   time::{SystemTime, UNIX_EPOCH},
 };
-use tauri::Manager;
+use tauri::{Emitter, Manager, State};
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -137,6 +142,23 @@ struct MetadataEntrySnapshot {
   kind: String,
   mtime_ms: Option<i64>,
   content_hash: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct DomainEvent {
+  event_type: String,
+  category: String,
+  paths: Vec<String>,
+  message: Option<String>,
+}
+
+struct WatchedVault {
+  watcher: RecommendedWatcher,
+}
+
+struct WatcherState {
+  current: Mutex<Option<WatchedVault>>,
 }
 
 struct FrontmatterMutationService<'a> {
@@ -496,6 +518,43 @@ fn collect_markdown_notes(
   }
 
   Ok(())
+}
+
+fn watcher_event_kind_label(kind: &EventKind) -> &'static str {
+  match kind {
+    EventKind::Create(CreateKind::Any)
+    | EventKind::Create(CreateKind::File)
+    | EventKind::Create(CreateKind::Folder) => "created",
+    EventKind::Modify(ModifyKind::Any)
+    | EventKind::Modify(ModifyKind::Data(_))
+    | EventKind::Modify(ModifyKind::Metadata(_))
+    | EventKind::Modify(ModifyKind::Name(RenameMode::Any))
+    | EventKind::Modify(ModifyKind::Name(RenameMode::Both))
+    | EventKind::Modify(ModifyKind::Name(RenameMode::From))
+    | EventKind::Modify(ModifyKind::Name(RenameMode::To)) => "modified",
+    EventKind::Remove(RemoveKind::Any)
+    | EventKind::Remove(RemoveKind::File)
+    | EventKind::Remove(RemoveKind::Folder) => "removed",
+    _ => "other",
+  }
+}
+
+fn emit_domain_event(
+  app: &tauri::AppHandle,
+  event_type: &str,
+  category: &str,
+  paths: Vec<String>,
+  message: Option<String>,
+) {
+  let _ = app.emit(
+    "vault://domain-event",
+    DomainEvent {
+      event_type: event_type.into(),
+      category: category.into(),
+      paths,
+      message,
+    },
+  );
 }
 
 fn startup_sync_summary(
@@ -893,13 +952,95 @@ fn list_directory_tree(vault_root: String) -> Result<Vec<TreeNode>, String> {
 }
 
 #[tauri::command]
+fn start_vault_watch(
+  app: tauri::AppHandle,
+  state: State<'_, WatcherState>,
+  vault_root: String,
+) -> Result<(), String> {
+  let root = ensure_vault_root(&vault_root)?;
+  let app_handle = app.clone();
+  let watch_root = root.clone();
+  let mut watcher = notify::recommended_watcher(move |result| {
+    let event = match result {
+      Ok(value) => value,
+      Err(error) => {
+        emit_domain_event(
+          &app_handle,
+          "WatcherError",
+          "file_system",
+          Vec::new(),
+          Some(error.to_string()),
+        );
+        return;
+      }
+    };
+
+    let paths = event
+      .paths
+      .into_iter()
+      .filter_map(|path| {
+        let canonical = fs::canonicalize(&path).unwrap_or(path);
+        if !canonical.starts_with(&watch_root) {
+          return None;
+        }
+        relative_vault_path(&watch_root, &canonical).ok()
+      })
+      .collect::<Vec<_>>();
+
+    if paths.is_empty() {
+      return;
+    }
+
+    emit_domain_event(
+      &app_handle,
+      "FileSystemChanged",
+      "file_system",
+      paths,
+      Some(watcher_event_kind_label(&event.kind).into()),
+    );
+  })
+  .map_err(|error| error.to_string())?;
+
+  watcher
+    .watch(&root, RecursiveMode::Recursive)
+    .map_err(|error| error.to_string())?;
+
+  let mut current = state.current.lock().map_err(|_| "Watcher state lock poisoned.".to_string())?;
+  *current = Some(WatchedVault { watcher });
+  Ok(())
+}
+
+#[tauri::command]
+fn stop_vault_watch(state: State<'_, WatcherState>) -> Result<(), String> {
+  let mut current = state.current.lock().map_err(|_| "Watcher state lock poisoned.".to_string())?;
+  *current = None;
+  Ok(())
+}
+
+#[tauri::command]
 fn get_initial_state(
   app: tauri::AppHandle,
   vault_root: String,
 ) -> Result<InitialState, String> {
   let root = ensure_vault_root(&vault_root)?;
   let startup_sync_summary = startup_sync_summary(&app, &root)?;
+  if startup_sync_summary.conflict_count > 0 {
+    emit_domain_event(
+      &app,
+      "ConflictDetected",
+      "sync",
+      startup_sync_summary.conflict_paths.clone(),
+      Some("Startup sync found conflict-risk notes.".into()),
+    );
+  }
   MetadataStore::new(&app).sync_vault_snapshot(&root)?;
+  emit_domain_event(
+    &app,
+    "IndexRefreshCompleted",
+    "job",
+    vec!["/".into()],
+    Some("Initial vault snapshot refreshed.".into()),
+  );
   let tree = collect_tree(&root, &root)?;
   let active_note_path = first_note_path(&tree);
   let active_note = match active_note_path.as_ref() {
@@ -946,6 +1087,13 @@ fn write_note(
   let current_hash = content_hash(&current_content);
 
   if current_hash != payload.expected_hash {
+    emit_domain_event(
+      &app,
+      "ConflictDetected",
+      "sync",
+      vec![payload.note_path.clone()],
+      Some("The note changed on disk since it was last loaded.".into()),
+    );
     return Err(
       "Conflict detected: the note changed on disk since it was last loaded."
         .into(),
@@ -955,9 +1103,17 @@ fn write_note(
   write_atomic_file(&resolved, &payload.content)?;
   let saved_hash = content_hash(&payload.content);
   MetadataStore::new(&app).upsert_note(&root, &resolved)?;
+  let relative_path = relative_vault_path(&root, &resolved)?;
+  emit_domain_event(
+    &app,
+    "NoteUpdated",
+    "workflow",
+    vec![relative_path.clone()],
+    Some("Note content saved to disk.".into()),
+  );
 
   Ok(NoteDocument {
-    path: relative_vault_path(&root, &resolved)?,
+    path: relative_path,
     title: note_title_from_path(&resolved),
     content: payload.content,
     disk_hash: saved_hash,
@@ -989,9 +1145,17 @@ fn create_note(
   fs::write(&note_path, frontmatter.create_note_content(&parent_dir, &alias))
     .map_err(|error| error.to_string())?;
   MetadataStore::new(&app).upsert_note(&root, &note_path)?;
+  let relative_path = relative_vault_path(&root, &note_path)?;
+  emit_domain_event(
+    &app,
+    "NoteCreated",
+    "workflow",
+    vec![relative_path.clone()],
+    Some("New note created.".into()),
+  );
 
   Ok(CreatedPath {
-    path: relative_vault_path(&root, &note_path)?,
+    path: relative_path,
   })
 }
 
@@ -1122,10 +1286,18 @@ fn create_folder(
   }
 
   fs::create_dir(&folder_path).map_err(|error| error.to_string())?;
-  MetadataStore::new(&app).upsert_directory(&root, &relative_vault_path(&root, &folder_path)?)?;
+  let relative_path = relative_vault_path(&root, &folder_path)?;
+  MetadataStore::new(&app).upsert_directory(&root, &relative_path)?;
+  emit_domain_event(
+    &app,
+    "FolderCreated",
+    "workflow",
+    vec![relative_path.clone()],
+    Some("New folder created.".into()),
+  );
 
   Ok(CreatedPath {
-    path: relative_vault_path(&root, &folder_path)?,
+    path: relative_path,
   })
 }
 
@@ -1159,6 +1331,13 @@ fn rename_entry(
   fs::rename(&current_path, &target_path).map_err(|error| error.to_string())?;
   let new_relative_path = relative_vault_path(&root, &target_path)?;
   MetadataStore::new(&app).rename_entry(&root, &old_relative_path, &new_relative_path)?;
+  emit_domain_event(
+    &app,
+    "NoteRenamed",
+    "workflow",
+    vec![old_relative_path, new_relative_path.clone()],
+    Some("Entry renamed.".into()),
+  );
 
   Ok(CreatedPath {
     path: new_relative_path,
@@ -1203,6 +1382,13 @@ fn move_entry(
 
   let new_relative_path = relative_vault_path(&root, &target_path)?;
   MetadataStore::new(&app).rename_entry(&root, &old_relative_path, &new_relative_path)?;
+  emit_domain_event(
+    &app,
+    "NoteRenamed",
+    "workflow",
+    vec![old_relative_path, new_relative_path.clone()],
+    Some("Entry moved.".into()),
+  );
 
   Ok(CreatedPath {
     path: new_relative_path,
@@ -1231,6 +1417,13 @@ fn delete_entry(
   }
 
   MetadataStore::new(&app).remove_entry(&root, &deleted_path)?;
+  emit_domain_event(
+    &app,
+    "NoteDeleted",
+    "workflow",
+    vec![deleted_path.clone()],
+    Some("Entry deleted.".into()),
+  );
 
   Ok(DeletedPath { deleted_path })
 }
@@ -1238,6 +1431,9 @@ fn delete_entry(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   tauri::Builder::default()
+    .manage(WatcherState {
+      current: Mutex::new(None),
+    })
     .plugin(tauri_plugin_dialog::init())
     .plugin(tauri_plugin_store::Builder::default().build())
     .setup(|app| {
@@ -1253,6 +1449,8 @@ pub fn run() {
     .invoke_handler(tauri::generate_handler![
       get_initial_state,
       list_directory_tree,
+      start_vault_watch,
+      stop_vault_watch,
       read_note,
       write_note,
       journal_note_draft,

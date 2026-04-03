@@ -125,8 +125,8 @@
   Priority: P1
   Effort: S
 
-- [ ] **Set up file system watcher for external vault changes**
-  Description: Watch vault root for changes made outside the app (e.g. Obsidian itself), debounce and batch rapid events, and publish file-system updates through the event bridge
+- [x] **Set up file system watcher for external vault changes**
+  Description: A single-vault runtime watcher now monitors the selected vault, emits batched file-system events through `vault://fs-event`, and is started/stopped from the frontend with the active vault
   Area: backend
   Priority: P1
   Effort: M
@@ -196,12 +196,14 @@
   Priority: P1
   Effort: M
 
-- [ ] **Support drag-and-drop reordering/moving in tree**
+- [x] **Support drag-and-drop reordering/moving in tree**
+  Description: Notes and folders can now be dragged onto folders or the root drop zone to trigger vault-scoped move operations from the tree
   Area: frontend
   Priority: P1
   Effort: L
 
-- [ ] **Add inline rename on double-click in tree**
+- [x] **Add inline rename on double-click in tree**
+  Description: Double-clicking a note or folder label now enters inline rename mode in the tree; Enter or blur commits and Escape cancels
   Area: frontend
   Priority: P1
   Effort: S
@@ -330,8 +332,8 @@
   Effort: M
   Blocks: Startup Sync Service, Event Bridge
 
-- [ ] **Build unified event bridge contract**
-  Description: Publish typed domain events such as `NoteUpdated`, `NoteRenamed`, `LinksChanged`, `ConflictDetected`, `IndexRefreshCompleted`, and `JobCancelled` from Rust to the frontend with stable payload schemas
+- [x] **Build unified event bridge contract**
+  Description: Rust now emits typed domain events over a single `vault://domain-event` channel with stable `eventType`, `category`, `paths`, and `message` fields for watcher, sync, and workflow events
   Area: backend
   Priority: P1
   Effort: M
@@ -489,8 +491,8 @@
   Priority: P1
   Effort: S
 
-- [ ] **Add keyboard shortcut: quick open note (Cmd/Ctrl+P)**
-  Description: Fuzzy search across all note titles in vault
+- [x] **Add keyboard shortcut: quick open note (Cmd/Ctrl+P)**
+  Description: A frontend quick-open overlay now searches current tree note titles and paths and opens the selected note from the keyboard
   Area: frontend
   Priority: P1
   Effort: M

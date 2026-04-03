@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
 import { LazyStore } from '@tauri-apps/plugin-store'
 import './App.css'
@@ -77,6 +78,18 @@ type FrontmatterView = {
   fields: ManagedFrontmatter
   extraLines: string[]
   body: string
+}
+
+type QuickOpenItem = {
+  title: string
+  path: string
+}
+
+type DomainEvent = {
+  eventType: string
+  category: string
+  paths: string[]
+  message: string | null
 }
 
 const managedFrontmatterKeys = ['parent', 'sibling', 'alias'] as const
@@ -265,6 +278,14 @@ async function saveNoteDocument(
   })
 }
 
+async function startVaultWatch(vaultRoot: string): Promise<void> {
+  await invoke('start_vault_watch', { vaultRoot })
+}
+
+async function stopVaultWatch(): Promise<void> {
+  await invoke('stop_vault_watch')
+}
+
 async function journalNoteDraft(
   vaultRoot: string,
   notePath: string,
@@ -407,6 +428,49 @@ function previewSnippet(content: string | null): string {
   return content.replace(/\s+/g, ' ').trim().slice(0, 180) || 'Empty note'
 }
 
+function flattenNotes(nodes: TreeNode[]): QuickOpenItem[] {
+  const notes: QuickOpenItem[] = []
+
+  for (const node of nodes) {
+    if (node.kind === 'note') {
+      notes.push({
+        title: node.name.replace(/\.md$/i, ''),
+        path: node.path,
+      })
+      continue
+    }
+
+    notes.push(...flattenNotes(node.children))
+  }
+
+  return notes
+}
+
+function scoreQuickOpen(item: QuickOpenItem, query: string): number {
+  const normalizedQuery = query.trim().toLowerCase()
+  if (!normalizedQuery) {
+    return 0
+  }
+
+  const title = item.title.toLowerCase()
+  const path = item.path.toLowerCase()
+
+  if (title === normalizedQuery) {
+    return 400
+  }
+  if (title.startsWith(normalizedQuery)) {
+    return 300
+  }
+  if (title.includes(normalizedQuery)) {
+    return 200
+  }
+  if (path.includes(normalizedQuery)) {
+    return 100
+  }
+
+  return -1
+}
+
 function parentDirectoryPathForNote(notePath: string | null): string {
   if (!notePath || notePath === '/') {
     return '/'
@@ -431,12 +495,28 @@ function breadcrumbParts(notePath: string | null): string[] {
     .map((segment) => segment.replace(/\.md$/i, ''))
 }
 
+function displayTreeName(node: TreeNode): string {
+  return node.kind === 'note' ? node.name.replace(/\.md$/i, '') : node.name
+}
+
 function TreeBranch(props: {
   nodes: TreeNode[]
   activeNotePath: string | null
+  inlineRenamePath: string | null
+  inlineRenameValue: string
+  draggedEntryPath: string | null
+  dropTargetPath: string | null
   onSelectNote: (notePath: string) => void
   onCreateNote: (parentPath: string) => void
   onCreateFolder: (parentPath: string) => void
+  onStartInlineRename: (path: string, currentName: string) => void
+  onInlineRenameValueChange: (value: string) => void
+  onCommitInlineRename: () => void
+  onCancelInlineRename: () => void
+  onDragStartEntry: (path: string) => void
+  onDragEndEntry: () => void
+  onSetDropTarget: (path: string | null) => void
+  onDropEntryInto: (targetParentPath: string) => void
   onRenameEntry: (path: string) => void
   onMoveEntry: (path: string) => void
   onDeleteEntry: (path: string) => void
@@ -444,9 +524,21 @@ function TreeBranch(props: {
   const {
     nodes,
     activeNotePath,
+    inlineRenamePath,
+    inlineRenameValue,
+    draggedEntryPath,
+    dropTargetPath,
     onSelectNote,
     onCreateNote,
     onCreateFolder,
+    onStartInlineRename,
+    onInlineRenameValueChange,
+    onCommitInlineRename,
+    onCancelInlineRename,
+    onDragStartEntry,
+    onDragEndEntry,
+    onSetDropTarget,
+    onDropEntryInto,
     onRenameEntry,
     onMoveEntry,
     onDeleteEntry,
@@ -456,13 +548,82 @@ function TreeBranch(props: {
     <ul className="tree-list">
       {nodes.map((node) => {
         const isActive = node.path === activeNotePath
+        const isInlineRename = node.path === inlineRenamePath
+        const isDragging = node.path === draggedEntryPath
+        const isDropTarget = node.path === dropTargetPath
 
         return (
           <li key={node.path}>
             {node.kind === 'directory' ? (
-              <details className="tree-directory" open>
+              <details
+                className={`tree-directory${isDragging ? ' dragging' : ''}${isDropTarget ? ' drop-target' : ''}`}
+                open
+                draggable
+                onDragStart={(event) => {
+                  event.stopPropagation()
+                  event.dataTransfer.effectAllowed = 'move'
+                  onDragStartEntry(node.path)
+                }}
+                onDragEnd={() => {
+                  onDragEndEntry()
+                }}
+                onDragOver={(event) => {
+                  if (!draggedEntryPath || draggedEntryPath === node.path) {
+                    return
+                  }
+                  event.preventDefault()
+                  event.dataTransfer.dropEffect = 'move'
+                  onSetDropTarget(node.path)
+                }}
+                onDragLeave={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                    onSetDropTarget(null)
+                  }
+                }}
+                onDrop={(event) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  onDropEntryInto(node.path)
+                }}
+              >
                 <summary>
-                  <span>{node.name}</span>
+                  {isInlineRename ? (
+                    <input
+                      autoFocus
+                      className="tree-inline-rename"
+                      type="text"
+                      value={inlineRenameValue}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                      }}
+                      onChange={(event) => {
+                        onInlineRenameValueChange(event.target.value)
+                      }}
+                      onBlur={() => {
+                        void onCommitInlineRename()
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault()
+                          void onCommitInlineRename()
+                        }
+                        if (event.key === 'Escape') {
+                          event.preventDefault()
+                          onCancelInlineRename()
+                        }
+                      }}
+                    />
+                  ) : (
+                    <span
+                      onDoubleClick={(event) => {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        onStartInlineRename(node.path, displayTreeName(node))
+                      }}
+                    >
+                      {node.name}
+                    </span>
+                  )}
                   <span className="tree-actions">
                     <button
                       type="button"
@@ -520,9 +681,21 @@ function TreeBranch(props: {
                   <TreeBranch
                     nodes={node.children}
                     activeNotePath={activeNotePath}
+                    inlineRenamePath={inlineRenamePath}
+                    inlineRenameValue={inlineRenameValue}
+                    draggedEntryPath={draggedEntryPath}
+                    dropTargetPath={dropTargetPath}
                     onSelectNote={onSelectNote}
                     onCreateNote={onCreateNote}
                     onCreateFolder={onCreateFolder}
+                    onStartInlineRename={onStartInlineRename}
+                    onInlineRenameValueChange={onInlineRenameValueChange}
+                    onCommitInlineRename={onCommitInlineRename}
+                    onCancelInlineRename={onCancelInlineRename}
+                    onDragStartEntry={onDragStartEntry}
+                    onDragEndEntry={onDragEndEntry}
+                    onSetDropTarget={onSetDropTarget}
+                    onDropEntryInto={onDropEntryInto}
                     onRenameEntry={onRenameEntry}
                     onMoveEntry={onMoveEntry}
                     onDeleteEntry={onDeleteEntry}
@@ -533,11 +706,57 @@ function TreeBranch(props: {
               </details>
             ) : (
               <button
-                className={`tree-note${isActive ? ' active' : ''}`}
+                className={`tree-note${isActive ? ' active' : ''}${isDragging ? ' dragging' : ''}`}
                 onClick={() => onSelectNote(node.path)}
                 type="button"
+                draggable
+                onDragStart={(event) => {
+                  event.stopPropagation()
+                  event.dataTransfer.effectAllowed = 'move'
+                  onDragStartEntry(node.path)
+                }}
+                onDragEnd={() => {
+                  onDragEndEntry()
+                }}
               >
-                <span>{node.name.replace(/\.md$/i, '')}</span>
+                {isInlineRename ? (
+                  <input
+                    autoFocus
+                    className="tree-inline-rename"
+                    type="text"
+                    value={inlineRenameValue}
+                    onClick={(event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                    }}
+                    onChange={(event) => {
+                      onInlineRenameValueChange(event.target.value)
+                    }}
+                    onBlur={() => {
+                      void onCommitInlineRename()
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault()
+                        void onCommitInlineRename()
+                      }
+                      if (event.key === 'Escape') {
+                        event.preventDefault()
+                        onCancelInlineRename()
+                      }
+                    }}
+                  />
+                ) : (
+                  <span
+                    onDoubleClick={(event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      onStartInlineRename(node.path, displayTreeName(node))
+                    }}
+                  >
+                    {displayTreeName(node)}
+                  </span>
+                )}
                 <span className="tree-actions inline-note-actions">
                   <button
                     type="button"
@@ -589,6 +808,13 @@ function App() {
   const [recoverableDrafts, setRecoverableDrafts] = useState<RecoverableDraft[]>([])
   const [startupSyncSummary, setStartupSyncSummary] = useState<StartupSyncSummary | null>(null)
   const [activeNotePath, setActiveNotePath] = useState<string | null>(null)
+  const [lastFsEvent, setLastFsEvent] = useState<string | null>(null)
+  const [inlineRenamePath, setInlineRenamePath] = useState<string | null>(null)
+  const [inlineRenameValue, setInlineRenameValue] = useState('')
+  const [draggedEntryPath, setDraggedEntryPath] = useState<string | null>(null)
+  const [dropTargetPath, setDropTargetPath] = useState<string | null>(null)
+  const [quickOpenVisible, setQuickOpenVisible] = useState(false)
+  const [quickOpenQuery, setQuickOpenQuery] = useState('')
   const [openSession, setOpenSession] = useState<OpenDocumentSession>(
     createEmptySession(),
   )
@@ -600,8 +826,22 @@ function App() {
       ? findNotePathByTitle(tree, noteView.fields.sibling)
       : null
   const activeBreadcrumb = breadcrumbParts(activeNotePath)
+  const quickOpenItems = flattenNotes(tree)
+  const quickOpenResults = quickOpenItems
+    .map((item) => ({
+      item,
+      score: scoreQuickOpen(item, quickOpenQuery),
+    }))
+    .filter((entry) => (quickOpenQuery.trim() ? entry.score >= 0 : true))
+    .sort((left, right) => right.score - left.score || left.item.title.localeCompare(right.item.title))
+    .slice(0, 12)
+    .map((entry) => entry.item)
   const handleKeyboardNewNote = useEffectEvent(() => {
     void handleCreateNote(parentDirectoryPathForNote(activeNotePath))
+  })
+  const handleKeyboardQuickOpen = useEffectEvent(() => {
+    setQuickOpenVisible(true)
+    setQuickOpenQuery('')
   })
 
   function remapActivePath(
@@ -697,6 +937,10 @@ function App() {
       setTree(initialState.tree)
       setStartupSyncSummary(initialState.startupSyncSummary)
       setRecoverableDrafts(initialState.recoverableDrafts)
+      setInlineRenamePath(null)
+      setInlineRenameValue('')
+      setDraggedEntryPath(null)
+      setDropTargetPath(null)
 
       const nextActiveNotePath =
         preferredNotePath ?? initialState.activeNotePath ?? null
@@ -733,6 +977,11 @@ function App() {
       setTree([])
       setStartupSyncSummary(null)
       setActiveNotePath(null)
+      setLastFsEvent(null)
+      setInlineRenamePath(null)
+      setInlineRenameValue('')
+      setDraggedEntryPath(null)
+      setDropTargetPath(null)
       setOpenSession(createEmptySession())
       return
     }
@@ -751,6 +1000,10 @@ function App() {
         setTree(initialState.tree)
         setStartupSyncSummary(initialState.startupSyncSummary)
         setRecoverableDrafts(initialState.recoverableDrafts)
+        setInlineRenamePath(null)
+        setInlineRenameValue('')
+        setDraggedEntryPath(null)
+        setDropTargetPath(null)
         setActiveNotePath(initialState.activeNotePath)
 
         if (!initialState.activeNotePath) {
@@ -789,6 +1042,45 @@ function App() {
 
     return () => {
       cancelled = true
+    }
+  }, [vaultRoot])
+
+  useEffect(() => {
+    let unlisten: UnlistenFn | null = null
+    let cancelled = false
+
+    if (!vaultRoot) {
+      void stopVaultWatch().catch(() => {})
+      return
+    }
+
+    void (async () => {
+      try {
+        await startVaultWatch(vaultRoot)
+        unlisten = await listen<DomainEvent>('vault://domain-event', (event) => {
+          const payload = event.payload
+          if (!payload) {
+            return
+          }
+          const pathSummary =
+            payload.paths.length > 0 ? payload.paths.slice(0, 2).join(', ') : 'no paths'
+          setLastFsEvent(
+            `${payload.eventType} [${payload.category}]: ${payload.message ?? pathSummary}`,
+          )
+        })
+      } catch {
+        if (!cancelled) {
+          setLastFsEvent('Watcher unavailable')
+        }
+      }
+    })()
+
+    return () => {
+      cancelled = true
+      if (unlisten) {
+        void unlisten()
+      }
+      void stopVaultWatch().catch(() => {})
     }
   }, [vaultRoot])
 
@@ -950,6 +1242,45 @@ function App() {
     }
   }
 
+  function handleStartInlineRename(path: string, currentName: string) {
+    setInlineRenamePath(path)
+    setInlineRenameValue(currentName)
+  }
+
+  function handleCancelInlineRename() {
+    setInlineRenamePath(null)
+    setInlineRenameValue('')
+  }
+
+  async function handleCommitInlineRename() {
+    if (!vaultRoot || !inlineRenamePath) {
+      return
+    }
+
+    const nextName = inlineRenameValue.trim()
+    const renamePath = inlineRenamePath
+    handleCancelInlineRename()
+
+    if (!nextName) {
+      return
+    }
+
+    setError(null)
+    setWorkspaceLoading(true)
+
+    try {
+      const renamed = await renameEntry(vaultRoot, renamePath, nextName)
+      await refreshWorkspace(remapActivePath(activeNotePath, renamePath, renamed.path))
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : 'Unable to rename the selected entry.',
+      )
+      setWorkspaceLoading(false)
+    }
+  }
+
   async function handleMoveEntry(path: string) {
     if (!vaultRoot) {
       return
@@ -998,6 +1329,30 @@ function App() {
         cause instanceof Error
           ? cause.message
           : 'Unable to delete the selected entry.',
+      )
+      setWorkspaceLoading(false)
+    }
+  }
+
+  async function handleDropEntryInto(targetParentPath: string) {
+    if (!vaultRoot || !draggedEntryPath) {
+      return
+    }
+
+    const sourcePath = draggedEntryPath
+    setDraggedEntryPath(null)
+    setDropTargetPath(null)
+    setError(null)
+    setWorkspaceLoading(true)
+
+    try {
+      const moved = await moveEntry(vaultRoot, sourcePath, targetParentPath)
+      await refreshWorkspace(remapActivePath(activeNotePath, sourcePath, moved.path))
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : 'Unable to move the dragged entry.',
       )
       setWorkspaceLoading(false)
     }
@@ -1115,6 +1470,30 @@ function App() {
   }, [])
 
   useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.shiftKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === 'p'
+      ) {
+        event.preventDefault()
+        handleKeyboardQuickOpen()
+        return
+      }
+
+      if (event.key === 'Escape') {
+        setQuickOpenVisible(false)
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [])
+
+  useEffect(() => {
     if (!openSession.note || !vaultRoot) {
       return
     }
@@ -1181,6 +1560,7 @@ function App() {
     recoverableDrafts.length > 0
       ? `Recovered drafts: ${recoverableDrafts.length} need review`
       : 'Recovery clear',
+    lastFsEvent ? `Watcher: ${lastFsEvent}` : 'Watcher active',
     openSession.note
       ? `Editor: ${saveStateLabel}`
       : 'Editor: no note open',
@@ -1188,6 +1568,47 @@ function App() {
 
   return (
     <main className="app-shell">
+      {quickOpenVisible ? (
+        <div className="quick-open-overlay" onClick={() => setQuickOpenVisible(false)}>
+          <section
+            className="quick-open-dialog"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="panel-heading">
+              <p className="card-label">Quick open</p>
+              <span>{quickOpenResults.length} matches</span>
+            </div>
+            <input
+              autoFocus
+              className="quick-open-input"
+              placeholder="Search note title or path"
+              type="text"
+              value={quickOpenQuery}
+              onChange={(event) => setQuickOpenQuery(event.target.value)}
+            />
+            <div className="quick-open-results">
+              {quickOpenResults.length > 0 ? (
+                quickOpenResults.map((item) => (
+                  <button
+                    key={item.path}
+                    className="quick-open-item"
+                    type="button"
+                    onClick={() => {
+                      setQuickOpenVisible(false)
+                      void handleSelectNote(item.path)
+                    }}
+                  >
+                    <strong>{item.title}</strong>
+                    <span>{item.path}</span>
+                  </button>
+                ))
+              ) : (
+                <p className="workspace-placeholder">No matching notes.</p>
+              )}
+            </div>
+          </section>
+        </div>
+      ) : null}
       <section className="hero-panel">
         <p className="eyebrow">Obsidian companion editor</p>
         <h1>Basalt keeps your vault local and your structure intact.</h1>
@@ -1324,14 +1745,54 @@ function App() {
               New root folder
             </button>
           </div>
+          <div
+            className={`tree-root-dropzone${dropTargetPath === '/' ? ' active' : ''}`}
+            onDragOver={(event) => {
+              if (!draggedEntryPath) {
+                return
+              }
+              event.preventDefault()
+              event.dataTransfer.dropEffect = 'move'
+              setDropTargetPath('/')
+            }}
+            onDragLeave={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                setDropTargetPath(null)
+              }
+            }}
+            onDrop={(event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              void handleDropEntryInto('/')
+            }}
+          >
+            Drop here to move into vault root
+          </div>
 
           {workspaceReady ? (
             <TreeBranch
               nodes={tree}
               activeNotePath={activeNotePath}
+              inlineRenamePath={inlineRenamePath}
+              inlineRenameValue={inlineRenameValue}
+              draggedEntryPath={draggedEntryPath}
+              dropTargetPath={dropTargetPath}
               onSelectNote={handleSelectNote}
               onCreateNote={handleCreateNote}
               onCreateFolder={handleCreateFolder}
+              onStartInlineRename={handleStartInlineRename}
+              onInlineRenameValueChange={setInlineRenameValue}
+              onCommitInlineRename={handleCommitInlineRename}
+              onCancelInlineRename={handleCancelInlineRename}
+              onDragStartEntry={setDraggedEntryPath}
+              onDragEndEntry={() => {
+                setDraggedEntryPath(null)
+                setDropTargetPath(null)
+              }}
+              onSetDropTarget={setDropTargetPath}
+              onDropEntryInto={(targetParentPath) => {
+                void handleDropEntryInto(targetParentPath)
+              }}
               onRenameEntry={handleRenameEntry}
               onMoveEntry={handleMoveEntry}
               onDeleteEntry={handleDeleteEntry}
