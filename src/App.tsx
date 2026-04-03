@@ -33,7 +33,118 @@ type CreatedPath = {
   path: string
 }
 
+type DeletedPath = {
+  deletedPath: string
+}
+
 type SaveState = 'idle' | 'dirty' | 'saving' | 'saved' | 'error' | 'conflict'
+
+type ManagedFrontmatter = {
+  parent: string
+  sibling: string
+  alias: string
+}
+
+type FrontmatterView = {
+  fields: ManagedFrontmatter
+  extraLines: string[]
+  body: string
+}
+
+const managedFrontmatterKeys = ['parent', 'sibling', 'alias'] as const
+
+function createEmptyFrontmatter(): ManagedFrontmatter {
+  return {
+    parent: '',
+    sibling: '',
+    alias: '',
+  }
+}
+
+function unquoteFrontmatterValue(value: string): string {
+  const trimmed = value.trim()
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    const inner = trimmed.slice(1, -1)
+    return inner
+      .replace(/\\n/g, '\n')
+      .replace(/\\"/g, '"')
+      .replace(/\\\\/g, '\\')
+  }
+
+  return trimmed
+}
+
+function quoteFrontmatterValue(value: string): string {
+  return JSON.stringify(value)
+}
+
+function splitManagedFrontmatter(content: string): FrontmatterView {
+  const defaultView: FrontmatterView = {
+    fields: createEmptyFrontmatter(),
+    extraLines: [],
+    body: content,
+  }
+
+  if (!content.startsWith('---\n')) {
+    return defaultView
+  }
+
+  const closingIndex = content.indexOf('\n---\n', 4)
+  if (closingIndex === -1) {
+    return defaultView
+  }
+
+  const rawFrontmatter = content.slice(4, closingIndex)
+  const body = content.slice(closingIndex + 5)
+  const fields = createEmptyFrontmatter()
+  const extraLines: string[] = []
+
+  for (const line of rawFrontmatter.split('\n')) {
+    const match = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/)
+    if (!match) {
+      extraLines.push(line)
+      continue
+    }
+
+    const [, key, rawValue] = match
+    if ((managedFrontmatterKeys as readonly string[]).includes(key)) {
+      fields[key as keyof ManagedFrontmatter] = unquoteFrontmatterValue(rawValue)
+    } else {
+      extraLines.push(line)
+    }
+  }
+
+  return {
+    fields,
+    extraLines,
+    body,
+  }
+}
+
+function buildManagedDocument(view: FrontmatterView): string {
+  const lines: string[] = []
+
+  if (view.fields.parent.trim().length > 0) {
+    lines.push(`parent: ${quoteFrontmatterValue(view.fields.parent.trim())}`)
+  }
+
+  if (view.fields.sibling.trim().length > 0) {
+    lines.push(`sibling: ${quoteFrontmatterValue(view.fields.sibling.trim())}`)
+  }
+
+  lines.push(`alias: ${quoteFrontmatterValue(view.fields.alias.trim())}`)
+
+  for (const line of view.extraLines) {
+    lines.push(line)
+  }
+
+  const normalizedBody = view.body.replace(/^\n+/, '')
+  return `---\n${lines.join('\n')}\n---\n\n${normalizedBody}`
+}
 
 async function readVaultRoot(): Promise<string | null> {
   try {
@@ -91,12 +202,14 @@ async function createNote(
   vaultRoot: string,
   parentPath: string,
   name: string,
+  alias: string,
 ): Promise<CreatedPath> {
   return invoke<CreatedPath>('create_note', {
     vaultRoot,
     payload: {
       parentPath,
       name,
+      alias,
     },
   })
 }
@@ -115,6 +228,44 @@ async function createFolder(
   })
 }
 
+async function renameEntry(
+  vaultRoot: string,
+  path: string,
+  newName: string,
+): Promise<CreatedPath> {
+  return invoke<CreatedPath>('rename_entry', {
+    vaultRoot,
+    payload: {
+      path,
+      newName,
+    },
+  })
+}
+
+async function moveEntry(
+  vaultRoot: string,
+  path: string,
+  targetParentPath: string,
+): Promise<CreatedPath> {
+  return invoke<CreatedPath>('move_entry', {
+    vaultRoot,
+    payload: {
+      path,
+      targetParentPath,
+    },
+  })
+}
+
+async function deleteEntry(
+  vaultRoot: string,
+  path: string,
+): Promise<DeletedPath> {
+  return invoke<DeletedPath>('delete_entry', {
+    vaultRoot,
+    payload: { path },
+  })
+}
+
 function flattenTree(nodes: TreeNode[]): number {
   let count = 0
   for (const node of nodes) {
@@ -130,9 +281,20 @@ function TreeBranch(props: {
   onSelectNote: (notePath: string) => void
   onCreateNote: (parentPath: string) => void
   onCreateFolder: (parentPath: string) => void
+  onRenameEntry: (path: string) => void
+  onMoveEntry: (path: string) => void
+  onDeleteEntry: (path: string) => void
 }) {
-  const { nodes, activeNotePath, onSelectNote, onCreateNote, onCreateFolder } =
-    props
+  const {
+    nodes,
+    activeNotePath,
+    onSelectNote,
+    onCreateNote,
+    onCreateFolder,
+    onRenameEntry,
+    onMoveEntry,
+    onDeleteEntry,
+  } = props
 
   return (
     <ul className="tree-list">
@@ -166,6 +328,36 @@ function TreeBranch(props: {
                     >
                       + folder
                     </button>
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        onRenameEntry(node.path)
+                      }}
+                    >
+                      rename
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        onMoveEntry(node.path)
+                      }}
+                    >
+                      move
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        onDeleteEntry(node.path)
+                      }}
+                    >
+                      delete
+                    </button>
                   </span>
                 </summary>
                 {node.children.length > 0 ? (
@@ -175,6 +367,9 @@ function TreeBranch(props: {
                     onSelectNote={onSelectNote}
                     onCreateNote={onCreateNote}
                     onCreateFolder={onCreateFolder}
+                    onRenameEntry={onRenameEntry}
+                    onMoveEntry={onMoveEntry}
+                    onDeleteEntry={onDeleteEntry}
                   />
                 ) : (
                   <p className="tree-empty">No notes yet</p>
@@ -186,7 +381,39 @@ function TreeBranch(props: {
                 onClick={() => onSelectNote(node.path)}
                 type="button"
               >
-                {node.name.replace(/\.md$/i, '')}
+                <span>{node.name.replace(/\.md$/i, '')}</span>
+                <span className="tree-actions inline-note-actions">
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      onRenameEntry(node.path)
+                    }}
+                  >
+                    rename
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      onMoveEntry(node.path)
+                    }}
+                  >
+                    move
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      onDeleteEntry(node.path)
+                    }}
+                  >
+                    delete
+                  </button>
+                </span>
               </button>
             )}
           </li>
@@ -207,6 +434,31 @@ function App() {
   const [activeNote, setActiveNote] = useState<NoteDocument | null>(null)
   const [draftContent, setDraftContent] = useState('')
   const [saveState, setSaveState] = useState<SaveState>('idle')
+  const noteView = activeNote ? splitManagedFrontmatter(draftContent) : null
+
+  function remapActivePath(
+    currentActivePath: string | null,
+    sourcePath: string,
+    targetPath: string | null,
+  ) {
+    if (!currentActivePath) {
+      return currentActivePath
+    }
+
+    if (currentActivePath === sourcePath) {
+      return targetPath
+    }
+
+    if (
+      sourcePath !== '/' &&
+      currentActivePath.startsWith(`${sourcePath}/`) &&
+      targetPath
+    ) {
+      return currentActivePath.replace(sourcePath, targetPath)
+    }
+
+    return currentActivePath
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -402,11 +654,13 @@ function App() {
       return
     }
 
+    const alias = window.prompt('Optional alias', '') ?? ''
+
     setError(null)
     setWorkspaceLoading(true)
 
     try {
-      const created = await createNote(vaultRoot, parentPath, name)
+      const created = await createNote(vaultRoot, parentPath, name, alias)
       await refreshWorkspace(created.path)
     } catch (cause) {
       setError(
@@ -439,6 +693,85 @@ function App() {
         cause instanceof Error
           ? cause.message
           : 'Unable to create the folder.',
+      )
+      setWorkspaceLoading(false)
+    }
+  }
+
+  async function handleRenameEntry(path: string) {
+    if (!vaultRoot) {
+      return
+    }
+
+    const nextName = window.prompt('Rename to')
+    if (!nextName) {
+      return
+    }
+
+    setError(null)
+    setWorkspaceLoading(true)
+
+    try {
+      const renamed = await renameEntry(vaultRoot, path, nextName)
+      await refreshWorkspace(remapActivePath(activeNotePath, path, renamed.path))
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : 'Unable to rename the selected entry.',
+      )
+      setWorkspaceLoading(false)
+    }
+  }
+
+  async function handleMoveEntry(path: string) {
+    if (!vaultRoot) {
+      return
+    }
+
+    const targetParentPath = window.prompt('Move to parent path', '/')
+    if (!targetParentPath) {
+      return
+    }
+
+    setError(null)
+    setWorkspaceLoading(true)
+
+    try {
+      const moved = await moveEntry(vaultRoot, path, targetParentPath)
+      await refreshWorkspace(remapActivePath(activeNotePath, path, moved.path))
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : 'Unable to move the selected entry.',
+      )
+      setWorkspaceLoading(false)
+    }
+  }
+
+  async function handleDeleteEntry(path: string) {
+    if (!vaultRoot) {
+      return
+    }
+
+    const confirmed = window.confirm(`Delete ${path}?`)
+    if (!confirmed) {
+      return
+    }
+
+    setError(null)
+    setWorkspaceLoading(true)
+
+    try {
+      const deleted = await deleteEntry(vaultRoot, path)
+      const nextActivePath = remapActivePath(activeNotePath, deleted.deletedPath, null)
+      await refreshWorkspace(nextActivePath)
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : 'Unable to delete the selected entry.',
       )
       setWorkspaceLoading(false)
     }
@@ -596,6 +929,9 @@ function App() {
               onSelectNote={handleSelectNote}
               onCreateNote={handleCreateNote}
               onCreateFolder={handleCreateFolder}
+              onRenameEntry={handleRenameEntry}
+              onMoveEntry={handleMoveEntry}
+              onDeleteEntry={handleDeleteEntry}
             />
           ) : (
             <p className="workspace-placeholder">
@@ -614,11 +950,44 @@ function App() {
             <article className="note-surface">
               <h2>{activeNote.title}</h2>
               <p className="note-meta">{activeNote.path}</p>
+              {noteView ? (
+                <details className="frontmatter-panel" open>
+                  <summary>Frontmatter</summary>
+                  <div className="frontmatter-grid">
+                    {managedFrontmatterKeys.map((key) => (
+                      <label key={key} className="frontmatter-field">
+                        <span>{key}</span>
+                        <input
+                          type="text"
+                          value={noteView.fields[key]}
+                          onChange={(event) => {
+                            setDraftContent(
+                              buildManagedDocument({
+                                ...noteView,
+                                fields: {
+                                  ...noteView.fields,
+                                  [key]: event.target.value,
+                                },
+                              }),
+                            )
+                          }}
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </details>
+              ) : null}
               <textarea
                 className="note-editor"
-                value={draftContent}
+                value={noteView?.body ?? draftContent}
                 onChange={(event) => {
-                  setDraftContent(event.target.value)
+                  setDraftContent(
+                    buildManagedDocument({
+                      fields: noteView?.fields ?? createEmptyFrontmatter(),
+                      extraLines: noteView?.extraLines ?? [],
+                      body: event.target.value,
+                    }),
+                  )
                 }}
                 spellCheck={false}
               />

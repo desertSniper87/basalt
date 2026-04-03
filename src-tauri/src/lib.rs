@@ -44,6 +44,12 @@ struct CreatedPath {
   path: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeletedPath {
+  deleted_path: String,
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WriteNotePayload {
@@ -57,6 +63,27 @@ struct WriteNotePayload {
 struct CreateEntryPayload {
   parent_path: String,
   name: String,
+  alias: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenameEntryPayload {
+  path: String,
+  new_name: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MoveEntryPayload {
+  path: String,
+  target_parent_path: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeleteEntryPayload {
+  path: String,
 }
 
 fn ensure_vault_root(vault_root: &str) -> Result<PathBuf, String> {
@@ -145,6 +172,31 @@ fn resolve_directory_path(root: &Path, directory_path: &str) -> Result<PathBuf, 
   Ok(canonical)
 }
 
+fn resolve_existing_path(root: &Path, entry_path: &str) -> Result<PathBuf, String> {
+  if entry_path == "/" {
+    return Ok(root.to_path_buf());
+  }
+
+  if !entry_path.starts_with('/') {
+    return Err("Entry path must be rooted within the selected vault.".into());
+  }
+
+  let mut candidate = root.to_path_buf();
+  for segment in entry_path.trim_start_matches('/').split('/') {
+    if segment.is_empty() || segment == "." || segment == ".." {
+      return Err("Invalid entry path.".into());
+    }
+    candidate.push(segment);
+  }
+
+  let canonical = fs::canonicalize(&candidate).map_err(|error| error.to_string())?;
+  if !canonical.starts_with(root) {
+    return Err("Resolved entry path escapes the selected vault.".into());
+  }
+
+  Ok(canonical)
+}
+
 fn note_title_from_path(path: &Path) -> String {
   path
     .file_stem()
@@ -174,12 +226,20 @@ fn validate_entry_name(name: &str) -> Result<String, String> {
   Ok(trimmed.to_string())
 }
 
+fn normalize_note_name_for_target(path: &Path, entry_name: String) -> String {
+  if path.is_file() && !entry_name.to_ascii_lowercase().ends_with(".md") {
+    format!("{}.md", entry_name)
+  } else {
+    entry_name
+  }
+}
+
 fn yaml_string(value: &str) -> String {
   format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-fn build_note_frontmatter(parent_dir: &Path, root: &Path) -> String {
-  let alias_line = format!("alias: {}", yaml_string(""));
+fn build_note_frontmatter(parent_dir: &Path, root: &Path, alias: &str) -> String {
+  let alias_line = format!("alias: {}", yaml_string(alias.trim()));
 
   if parent_dir == root {
     return format!("---\n{}\n---\n\n", alias_line);
@@ -363,7 +423,8 @@ fn create_note(
     return Err("A note with that name already exists.".into());
   }
 
-  let frontmatter = build_note_frontmatter(&parent_dir, &root);
+  let alias = payload.alias.unwrap_or_default();
+  let frontmatter = build_note_frontmatter(&parent_dir, &root, &alias);
   fs::write(&note_path, frontmatter).map_err(|error| error.to_string())?;
 
   Ok(CreatedPath {
@@ -392,6 +453,95 @@ fn create_folder(
   })
 }
 
+#[tauri::command]
+fn rename_entry(
+  vault_root: String,
+  payload: RenameEntryPayload,
+) -> Result<CreatedPath, String> {
+  let root = ensure_vault_root(&vault_root)?;
+  let current_path = resolve_existing_path(&root, &payload.path)?;
+
+  if current_path == root {
+    return Err("The vault root cannot be renamed.".into());
+  }
+
+  let parent = current_path
+    .parent()
+    .ok_or_else(|| "Unable to resolve the parent directory.".to_string())?;
+  let entry_name = normalize_note_name_for_target(
+    &current_path,
+    validate_entry_name(&payload.new_name)?,
+  );
+  let target_path = parent.join(entry_name);
+
+  if target_path.exists() {
+    return Err("A file or folder with that name already exists.".into());
+  }
+
+  fs::rename(&current_path, &target_path).map_err(|error| error.to_string())?;
+
+  Ok(CreatedPath {
+    path: relative_vault_path(&root, &target_path)?,
+  })
+}
+
+#[tauri::command]
+fn move_entry(
+  vault_root: String,
+  payload: MoveEntryPayload,
+) -> Result<CreatedPath, String> {
+  let root = ensure_vault_root(&vault_root)?;
+  let current_path = resolve_existing_path(&root, &payload.path)?;
+
+  if current_path == root {
+    return Err("The vault root cannot be moved.".into());
+  }
+
+  let target_parent = resolve_directory_path(&root, &payload.target_parent_path)?;
+
+  if current_path.is_dir() && target_parent.starts_with(&current_path) {
+    return Err("A folder cannot be moved into itself or its descendants.".into());
+  }
+
+  let file_name = current_path
+    .file_name()
+    .ok_or_else(|| "Unable to resolve the current entry name.".to_string())?;
+  let target_path = target_parent.join(file_name);
+
+  if target_path.exists() {
+    return Err("A file or folder already exists at the target location.".into());
+  }
+
+  fs::rename(&current_path, &target_path).map_err(|error| error.to_string())?;
+
+  Ok(CreatedPath {
+    path: relative_vault_path(&root, &target_path)?,
+  })
+}
+
+#[tauri::command]
+fn delete_entry(
+  vault_root: String,
+  payload: DeleteEntryPayload,
+) -> Result<DeletedPath, String> {
+  let root = ensure_vault_root(&vault_root)?;
+  let current_path = resolve_existing_path(&root, &payload.path)?;
+
+  if current_path == root {
+    return Err("The vault root cannot be deleted.".into());
+  }
+
+  let deleted_path = relative_vault_path(&root, &current_path)?;
+
+  if current_path.is_dir() {
+    fs::remove_dir_all(&current_path).map_err(|error| error.to_string())?;
+  } else {
+    fs::remove_file(&current_path).map_err(|error| error.to_string())?;
+  }
+
+  Ok(DeletedPath { deleted_path })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   tauri::Builder::default()
@@ -413,7 +563,10 @@ pub fn run() {
       read_note,
       write_note,
       create_note,
-      create_folder
+      create_folder,
+      rename_entry,
+      move_entry,
+      delete_entry
     ])
     .run(tauri::generate_context!())
     .expect("error while running tauri application");

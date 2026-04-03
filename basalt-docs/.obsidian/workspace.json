@@ -11,12 +11,14 @@
             "id": "7f55f992ee3f65a7",
             "type": "leaf",
             "state": {
-              "type": "excalidraw",
+              "type": "markdown",
               "state": {
-                "file": "6-deployment/deployment-diagram.excalidraw"
+                "file": "TASKS.md",
+                "mode": "source",
+                "source": false
               },
-              "icon": "excalidraw-icon",
-              "title": "deployment-diagram"
+              "icon": "lucide-file",
+              "title": "TASKS"
             }
           }
         ]
@@ -92,7 +94,7 @@
             "state": {
               "type": "backlink",
               "state": {
-                "file": "6-deployment/deployment-diagram.excalidraw",
+                "file": "TASKS.md",
                 "collapseAll": false,
                 "extraContext": false,
                 "sortOrder": "alphabetical",
@@ -102,7 +104,7 @@
                 "unlinkedCollapsed": true
               },
               "icon": "links-coming-in",
-              "title": "Backlinks for deployment-diagram"
+              "title": "Backlinks for TASKS"
             }
           },
           {
@@ -111,12 +113,12 @@
             "state": {
               "type": "outgoing-link",
               "state": {
-                "file": "6-deployment/deployment-diagram.excalidraw",
+                "file": "TASKS.md",
                 "linksCollapsed": false,
                 "unlinkedCollapsed": true
               },
               "icon": "links-going-out",
-              "title": "Outgoing links from deployment-diagram"
+              "title": "Outgoing links from TASKS"
             }
           },
           {
@@ -154,13 +156,13 @@
             "state": {
               "type": "outline",
               "state": {
-                "file": "6-deployment/deployment-diagram.excalidraw",
+                "file": "TASKS.md",
                 "followCursor": false,
                 "showSearch": false,
                 "searchQuery": ""
               },
               "icon": "lucide-list",
-              "title": "Outline of deployment-diagram"
+              "title": "Outline of TASKS"
             }
           }
         ]
@@ -184,6 +186,7 @@
   },
   "active": "7f55f992ee3f65a7",
   "lastOpenFiles": [
+    "6-deployment/deployment-diagram.excalidraw",
     "README.md",
     "2-architecture/decisions/ADR-006-progressive-loading-and-readiness-policy.md",
     "2-architecture/decisions/ADR-005-draft-recovery-and-crash-safety.md",

@@ -106,19 +106,21 @@
   Priority: P0
   Effort: S
 
-- [ ] **Build Rust/Tauri command: rename file or folder**
+- [x] **Build Rust/Tauri command: rename file or folder**
+  Description: Raw vault-scoped rename is implemented; backlink and frontmatter refactors remain blocked on the later refactoring engine
   Area: backend
   Priority: P0
   Effort: S
   Blocks: Backlink Refactoring Engine
 
-- [ ] **Build Rust/Tauri command: move file or folder**
+- [x] **Build Rust/Tauri command: move file or folder**
+  Description: Raw vault-scoped move is implemented with basic safety checks; backlink and frontmatter refactors remain blocked on the later refactoring engine
   Area: backend
   Priority: P0
   Effort: M
   Blocks: Backlink Refactoring Engine
 
-- [ ] **Build Rust/Tauri command: delete file or folder**
+- [x] **Build Rust/Tauri command: delete file or folder**
   Area: backend
   Priority: P1
   Effort: S
@@ -176,14 +178,14 @@
 
 ### Navigation
 
-- [ ] **Build collapsible file tree component**
-  Description: Renders folder/note hierarchy from the directory tree; supports expand/collapse
+- [x] **Build collapsible file tree component**
+  Description: Renders folder/note hierarchy from the directory tree and supports expand/collapse
   Area: frontend
   Priority: P0
   Effort: M
   Blocks: all navigation
 
-- [ ] **Highlight active note in tree**
+- [x] **Highlight active note in tree**
   Area: frontend
   Priority: P0
   Effort: S
@@ -210,8 +212,8 @@
 
 ### Note Metadata
 
-- [ ] **Auto-generate frontmatter on note creation**
-  Description: When a note is created at `/protocol/transmission-control.md`, write `parent: "[[protocol]]"` and `alias: ""` into frontmatter
+- [x] **Auto-generate frontmatter on note creation**
+  Description: New notes now start with generated frontmatter including `alias`, plus `parent` when created inside a folder
   Area: backend
   Priority: P0
   Effort: M
@@ -236,8 +238,8 @@
   Effort: M
   Blocks: Refactor Service
 
-- [ ] **Support `alias` frontmatter field at creation time**
-  Description: Prompt user for an optional alias (e.g. "TCP") when creating a note
+- [x] **Support `alias` frontmatter field at creation time**
+  Description: Note creation now prompts for an optional alias and writes it into the generated frontmatter block
   Area: frontend
   Priority: P1
   Effort: S
@@ -400,8 +402,8 @@
   Priority: P1
   Effort: M
 
-- [ ] **Render frontmatter block in editor**
-  Description: Show frontmatter as a collapsible, editable key-value UI at the top of each note (not raw YAML)
+- [x] **Render frontmatter block in editor**
+  Description: The editor now shows a collapsible key-value UI for `parent`, `sibling`, and `alias`, while preserving unknown frontmatter lines on save
   Area: frontend
   Priority: P1
   Effort: M

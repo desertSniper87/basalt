@@ -140,6 +140,7 @@
 .root-actions {
   display: flex;
   gap: 0.45rem;
+  flex-wrap: wrap;
 }
 
 .tree-actions button,
@@ -152,12 +153,18 @@
   cursor: pointer;
 }
 
+.inline-note-actions {
+  margin-left: auto;
+}
+
 .root-actions {
   margin-bottom: 0.85rem;
 }
 
 .tree-note {
-  display: block;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
   width: 100%;
   text-align: left;
   border: 1px solid transparent;
@@ -198,6 +205,53 @@
   color: var(--muted);
   font-size: 0.9rem;
   font-family: var(--mono-font);
+}
+
+.frontmatter-panel {
+  margin-bottom: 1rem;
+  border: 1px solid rgba(50, 44, 38, 0.12);
+  border-radius: 18px;
+  background: rgba(244, 238, 229, 0.72);
+}
+
+.frontmatter-panel summary {
+  cursor: pointer;
+  padding: 0.9rem 1rem;
+  color: var(--heading-color);
+  font-weight: 600;
+}
+
+.frontmatter-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.8rem;
+  padding: 0 1rem 1rem;
+}
+
+.frontmatter-field {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.frontmatter-field span {
+  color: var(--muted);
+  font-size: 0.82rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.frontmatter-field input {
+  border: 1px solid rgba(50, 44, 38, 0.12);
+  border-radius: 12px;
+  padding: 0.7rem 0.8rem;
+  background: rgba(255, 252, 248, 0.9);
+  color: var(--heading-color);
+  font: inherit;
+}
+
+.frontmatter-field input:focus {
+  outline: 2px solid rgba(32, 71, 62, 0.2);
+  border-color: rgba(32, 71, 62, 0.35);
 }
 
 .note-editor {
@@ -310,6 +364,10 @@
   }
 
   .preview-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .frontmatter-grid {
     grid-template-columns: 1fr;
   }
 
