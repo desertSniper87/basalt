@@ -16,10 +16,18 @@ type TreeNode = {
   children: TreeNode[]
 }
 
+type StartupSyncSummary = {
+  unchangedCount: number
+  reindexCount: number
+  conflictCount: number
+  conflictPaths: string[]
+}
+
 type InitialState = {
   vaultRoot: string
   tree: TreeNode[]
   activeNotePath: string | null
+  startupSyncSummary: StartupSyncSummary
 }
 
 type NoteDocument = {
@@ -561,6 +569,7 @@ function App() {
   const [workspaceLoading, setWorkspaceLoading] = useState(false)
   const [tree, setTree] = useState<TreeNode[]>([])
   const [recoverableDrafts, setRecoverableDrafts] = useState<RecoverableDraft[]>([])
+  const [startupSyncSummary, setStartupSyncSummary] = useState<StartupSyncSummary | null>(null)
   const [activeNotePath, setActiveNotePath] = useState<string | null>(null)
   const [openSession, setOpenSession] = useState<OpenDocumentSession>(
     createEmptySession(),
@@ -664,6 +673,7 @@ function App() {
     try {
       const initialState = await loadInitialState(vaultRoot)
       setTree(initialState.tree)
+      setStartupSyncSummary(initialState.startupSyncSummary)
       setRecoverableDrafts(await loadRecoverableDrafts(vaultRoot))
 
       const nextActiveNotePath =
@@ -692,6 +702,7 @@ function App() {
   useEffect(() => {
     if (!vaultRoot) {
       setTree([])
+      setStartupSyncSummary(null)
       setActiveNotePath(null)
       setOpenSession(createEmptySession())
       return
@@ -710,6 +721,7 @@ function App() {
         }
 
         setTree(initialState.tree)
+        setStartupSyncSummary(initialState.startupSyncSummary)
         setRecoverableDrafts(drafts)
         setActiveNotePath(initialState.activeNotePath)
 
@@ -734,6 +746,7 @@ function App() {
               : 'Unable to load the selected vault.',
           )
           setTree([])
+          setStartupSyncSummary(null)
           setActiveNotePath(null)
           setOpenSession({
             ...createEmptySession(),
@@ -1099,8 +1112,13 @@ function App() {
         : 'No vault selected yet',
     workspaceLoading
       ? 'Background indexing: scanning vault'
-      : workspaceReady
-        ? `Index ready: ${noteCount} items`
+      : startupSyncSummary
+        ? `Startup sync: ${startupSyncSummary.unchangedCount} unchanged, ${startupSyncSummary.reindexCount} reindex`
+        : workspaceReady
+          ? `Index ready: ${noteCount} items`
+          : 'Index idle',
+    startupSyncSummary?.conflictCount
+      ? `Startup conflicts: ${startupSyncSummary.conflictCount}`
         : 'Index idle',
     recoverableDrafts.length > 0
       ? `Recovered drafts: ${recoverableDrafts.length} need review`
@@ -1192,6 +1210,21 @@ function App() {
                       </button>
                     </div>
                   </article>
+                ))}
+              </div>
+            </section>
+          ) : null}
+          {startupSyncSummary?.conflictCount ? (
+            <section className="recovery-panel startup-sync-panel">
+              <p className="preview-kicker">Startup sync</p>
+              <h2>{startupSyncSummary.conflictCount} note{startupSyncSummary.conflictCount === 1 ? '' : 's'} need conflict review</h2>
+              <p>
+                These notes changed on disk while a recoverable unsaved draft also exists.
+                Basalt blocked automatic overwrite and left them for explicit review.
+              </p>
+              <div className="conflict-path-list">
+                {startupSyncSummary.conflictPaths.map((path) => (
+                  <span key={path} className="note-chip unresolved">{path}</span>
                 ))}
               </div>
             </section>

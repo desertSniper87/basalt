@@ -1,6 +1,7 @@
 use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::{
+  collections::{HashMap, HashSet},
   fs,
   io::Write,
   path::{Component, Path, PathBuf},
@@ -30,6 +31,7 @@ struct InitialState {
   vault_root: String,
   tree: Vec<TreeNode>,
   active_note_path: Option<String>,
+  startup_sync_summary: StartupSyncSummary,
 }
 
 #[derive(Serialize)]
@@ -117,6 +119,22 @@ struct RecoverableDraft {
   current_content: Option<String>,
   updated_at_ms: u128,
   note_exists: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StartupSyncSummary {
+  unchanged_count: usize,
+  reindex_count: usize,
+  conflict_count: usize,
+  conflict_paths: Vec<String>,
+}
+
+struct MetadataEntrySnapshot {
+  relative_path: String,
+  kind: String,
+  mtime_ms: Option<i64>,
+  content_hash: Option<String>,
 }
 
 struct FrontmatterMutationService<'a> {
@@ -392,6 +410,43 @@ impl<'a> MetadataStore<'a> {
     Ok(())
   }
 
+  fn list_entries(
+    &self,
+    vault_root: &Path,
+  ) -> Result<Vec<MetadataEntrySnapshot>, String> {
+    let connection = self.connection()?;
+    let mut statement = connection
+      .prepare(
+        "
+        SELECT relative_path, kind, mtime_ms, content_hash
+        FROM vault_entries
+        WHERE vault_root = ?1
+        ",
+      )
+      .map_err(|error| error.to_string())?;
+
+    let rows = statement
+      .query_map(
+        params![vault_root.to_string_lossy().to_string()],
+        |row| {
+          Ok(MetadataEntrySnapshot {
+            relative_path: row.get(0)?,
+            kind: row.get(1)?,
+            mtime_ms: row.get(2)?,
+            content_hash: row.get(3)?,
+          })
+        },
+      )
+      .map_err(|error| error.to_string())?;
+
+    let mut entries = Vec::new();
+    for row in rows {
+      entries.push(row.map_err(|error| error.to_string())?);
+    }
+
+    Ok(entries)
+  }
+
   fn sync_path_collect(
     &self,
     vault_root: &Path,
@@ -413,6 +468,100 @@ impl<'a> MetadataStore<'a> {
 
     Ok(())
   }
+}
+
+fn collect_markdown_notes(
+  root: &Path,
+  current_dir: &Path,
+  notes: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+  for entry in fs::read_dir(current_dir).map_err(|error| error.to_string())? {
+    let entry = entry.map_err(|error| error.to_string())?;
+    let path = entry.path();
+    let metadata = entry.metadata().map_err(|error| error.to_string())?;
+
+    if metadata.is_dir() {
+      collect_markdown_notes(root, &path, notes)?;
+      continue;
+    }
+
+    if metadata.is_file() && is_markdown_file(&path) {
+      let resolved = fs::canonicalize(&path).map_err(|error| error.to_string())?;
+      if resolved.starts_with(root) {
+        notes.push(resolved);
+      }
+    }
+  }
+
+  Ok(())
+}
+
+fn startup_sync_summary(
+  app: &tauri::AppHandle,
+  vault_root: &Path,
+) -> Result<StartupSyncSummary, String> {
+  let metadata_store = MetadataStore::new(app);
+  let snapshot_entries = metadata_store.list_entries(vault_root)?;
+  let note_snapshots = snapshot_entries
+    .into_iter()
+    .filter(|entry| entry.kind == "note")
+    .map(|entry| (entry.relative_path.clone(), entry))
+    .collect::<HashMap<_, _>>();
+
+  let recoverable_drafts = list_recoverable_drafts(
+    app.clone(),
+    vault_root.to_string_lossy().to_string(),
+  )?;
+  let conflict_paths = recoverable_drafts
+    .into_iter()
+    .filter_map(|draft| {
+      if draft.note_exists && draft.current_disk_hash.as_deref() != Some(&draft.draft_disk_hash) {
+        Some(draft.note_path)
+      } else {
+        None
+      }
+    })
+    .collect::<HashSet<_>>();
+
+  let mut current_notes = Vec::new();
+  collect_markdown_notes(vault_root, vault_root, &mut current_notes)?;
+
+  let mut unchanged_count = 0usize;
+  let mut reindex_count = 0usize;
+
+  for note_path in current_notes {
+    let relative_path = relative_vault_path(vault_root, &note_path)?;
+
+    if conflict_paths.contains(&relative_path) {
+      continue;
+    }
+
+    let content = fs::read_to_string(&note_path).map_err(|error| error.to_string())?;
+    let current_hash = content_hash(&content);
+    let current_mtime = MetadataStore::file_mtime_ms(&note_path)?;
+
+    match note_snapshots.get(&relative_path) {
+      Some(snapshot)
+        if snapshot.mtime_ms == Some(current_mtime)
+          && snapshot.content_hash.as_deref() == Some(&current_hash) =>
+      {
+        unchanged_count += 1;
+      }
+      _ => {
+        reindex_count += 1;
+      }
+    }
+  }
+
+  let mut sorted_conflicts = conflict_paths.into_iter().collect::<Vec<_>>();
+  sorted_conflicts.sort();
+
+  Ok(StartupSyncSummary {
+    unchanged_count,
+    reindex_count,
+    conflict_count: sorted_conflicts.len(),
+    conflict_paths: sorted_conflicts,
+  })
 }
 
 fn ensure_vault_root(vault_root: &str) -> Result<PathBuf, String> {
@@ -730,6 +879,7 @@ fn get_initial_state(
   vault_root: String,
 ) -> Result<InitialState, String> {
   let root = ensure_vault_root(&vault_root)?;
+  let startup_sync_summary = startup_sync_summary(&app, &root)?;
   MetadataStore::new(&app).sync_vault_snapshot(&root)?;
   let tree = collect_tree(&root, &root)?;
 
@@ -737,6 +887,7 @@ fn get_initial_state(
     vault_root: root.to_string_lossy().to_string(),
     active_note_path: first_note_path(&tree),
     tree,
+    startup_sync_summary,
   })
 }
 
