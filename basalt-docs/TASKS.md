@@ -483,7 +483,8 @@
   Effort: M
   Blocks: Refactor Service, Open Document Session, Get Initial State
 
-- [ ] **Add keyboard shortcut: new note (Cmd/Ctrl+N)**
+- [x] **Add keyboard shortcut: new note (Cmd/Ctrl+N)**
+  Description: A global shortcut now opens the new-note flow and defaults the note location to the current note's folder when one is open
   Area: frontend
   Priority: P1
   Effort: S

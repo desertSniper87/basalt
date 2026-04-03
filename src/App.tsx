@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useEffectEvent, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import { LazyStore } from '@tauri-apps/plugin-store'
@@ -407,6 +407,19 @@ function previewSnippet(content: string | null): string {
   return content.replace(/\s+/g, ' ').trim().slice(0, 180) || 'Empty note'
 }
 
+function parentDirectoryPathForNote(notePath: string | null): string {
+  if (!notePath || notePath === '/') {
+    return '/'
+  }
+
+  const segments = notePath.split('/').filter(Boolean)
+  if (segments.length <= 1) {
+    return '/'
+  }
+
+  return `/${segments.slice(0, -1).join('/')}`
+}
+
 function TreeBranch(props: {
   nodes: TreeNode[]
   activeNotePath: string | null
@@ -575,6 +588,9 @@ function App() {
     noteView?.fields.sibling.trim()
       ? findNotePathByTitle(tree, noteView.fields.sibling)
       : null
+  const handleKeyboardNewNote = useEffectEvent(() => {
+    void handleCreateNote(parentDirectoryPathForNote(activeNotePath))
+  })
 
   function remapActivePath(
     currentActivePath: string | null,
@@ -1054,6 +1070,37 @@ function App() {
       window.clearTimeout(timeoutId)
     }
   }, [openSession, vaultRoot])
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) {
+        return
+      }
+
+      if (event.key.toLowerCase() !== 'n') {
+        return
+      }
+
+      const target = event.target
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT')
+      ) {
+        return
+      }
+
+      event.preventDefault()
+      handleKeyboardNewNote()
+    }
+
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [])
 
   useEffect(() => {
     if (!openSession.note || !vaultRoot) {
