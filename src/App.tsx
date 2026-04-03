@@ -29,6 +29,10 @@ type NoteDocument = {
   diskHash: string
 }
 
+type CreatedPath = {
+  path: string
+}
+
 type SaveState = 'idle' | 'dirty' | 'saving' | 'saved' | 'error' | 'conflict'
 
 async function readVaultRoot(): Promise<string | null> {
@@ -83,6 +87,34 @@ async function saveNoteDocument(
   })
 }
 
+async function createNote(
+  vaultRoot: string,
+  parentPath: string,
+  name: string,
+): Promise<CreatedPath> {
+  return invoke<CreatedPath>('create_note', {
+    vaultRoot,
+    payload: {
+      parentPath,
+      name,
+    },
+  })
+}
+
+async function createFolder(
+  vaultRoot: string,
+  parentPath: string,
+  name: string,
+): Promise<CreatedPath> {
+  return invoke<CreatedPath>('create_folder', {
+    vaultRoot,
+    payload: {
+      parentPath,
+      name,
+    },
+  })
+}
+
 function flattenTree(nodes: TreeNode[]): number {
   let count = 0
   for (const node of nodes) {
@@ -96,8 +128,11 @@ function TreeBranch(props: {
   nodes: TreeNode[]
   activeNotePath: string | null
   onSelectNote: (notePath: string) => void
+  onCreateNote: (parentPath: string) => void
+  onCreateFolder: (parentPath: string) => void
 }) {
-  const { nodes, activeNotePath, onSelectNote } = props
+  const { nodes, activeNotePath, onSelectNote, onCreateNote, onCreateFolder } =
+    props
 
   return (
     <ul className="tree-list">
@@ -108,12 +143,38 @@ function TreeBranch(props: {
           <li key={node.path}>
             {node.kind === 'directory' ? (
               <details className="tree-directory" open>
-                <summary>{node.name}</summary>
+                <summary>
+                  <span>{node.name}</span>
+                  <span className="tree-actions">
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        onCreateNote(node.path)
+                      }}
+                    >
+                      + note
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(event) => {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        onCreateFolder(node.path)
+                      }}
+                    >
+                      + folder
+                    </button>
+                  </span>
+                </summary>
                 {node.children.length > 0 ? (
                   <TreeBranch
                     nodes={node.children}
                     activeNotePath={activeNotePath}
                     onSelectNote={onSelectNote}
+                    onCreateNote={onCreateNote}
+                    onCreateFolder={onCreateFolder}
                   />
                 ) : (
                   <p className="tree-empty">No notes yet</p>
@@ -204,6 +265,44 @@ function App() {
     }
   }
 
+  async function refreshWorkspace(preferredNotePath?: string | null) {
+    if (!vaultRoot) {
+      return
+    }
+
+    setWorkspaceLoading(true)
+
+    try {
+      const initialState = await loadInitialState(vaultRoot)
+      setTree(initialState.tree)
+
+      const nextActiveNotePath =
+        preferredNotePath ?? initialState.activeNotePath ?? null
+
+      setActiveNotePath(nextActiveNotePath)
+
+      if (!nextActiveNotePath) {
+        setActiveNote(null)
+        setDraftContent('')
+        setSaveState('idle')
+        return
+      }
+
+      const document = await loadNoteDocument(vaultRoot, nextActiveNotePath)
+      setActiveNote(document)
+      setDraftContent(document.content)
+      setSaveState('idle')
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : 'Unable to refresh the workspace.',
+      )
+    } finally {
+      setWorkspaceLoading(false)
+    }
+  }
+
   useEffect(() => {
     if (!vaultRoot) {
       setTree([])
@@ -289,6 +388,58 @@ function App() {
           : 'Unable to read the selected note.',
       )
     } finally {
+      setWorkspaceLoading(false)
+    }
+  }
+
+  async function handleCreateNote(parentPath: string) {
+    if (!vaultRoot) {
+      return
+    }
+
+    const name = window.prompt('New note name')
+    if (!name) {
+      return
+    }
+
+    setError(null)
+    setWorkspaceLoading(true)
+
+    try {
+      const created = await createNote(vaultRoot, parentPath, name)
+      await refreshWorkspace(created.path)
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : 'Unable to create the note.',
+      )
+      setWorkspaceLoading(false)
+    }
+  }
+
+  async function handleCreateFolder(parentPath: string) {
+    if (!vaultRoot) {
+      return
+    }
+
+    const name = window.prompt('New folder name')
+    if (!name) {
+      return
+    }
+
+    setError(null)
+    setWorkspaceLoading(true)
+
+    try {
+      await createFolder(vaultRoot, parentPath, name)
+      await refreshWorkspace(activeNotePath)
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : 'Unable to create the folder.',
+      )
       setWorkspaceLoading(false)
     }
   }
@@ -429,11 +580,22 @@ function App() {
             <span>{tree.length > 0 ? `${noteCount} items` : 'No notes yet'}</span>
           </div>
 
+          <div className="root-actions">
+            <button type="button" onClick={() => void handleCreateNote('/')}>
+              New root note
+            </button>
+            <button type="button" onClick={() => void handleCreateFolder('/')}>
+              New root folder
+            </button>
+          </div>
+
           {workspaceReady ? (
             <TreeBranch
               nodes={tree}
               activeNotePath={activeNotePath}
               onSelectNote={handleSelectNote}
+              onCreateNote={handleCreateNote}
+              onCreateFolder={handleCreateFolder}
             />
           ) : (
             <p className="workspace-placeholder">

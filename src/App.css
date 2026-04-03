@@ -124,6 +124,9 @@
 }
 
 .tree-directory summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
   cursor: pointer;
   color: var(--heading-color);
   font-weight: 600;
@@ -131,6 +134,26 @@
 
 .tree-directory summary::marker {
   color: var(--muted);
+}
+
+.tree-actions,
+.root-actions {
+  display: flex;
+  gap: 0.45rem;
+}
+
+.tree-actions button,
+.root-actions button {
+  border: 1px solid rgba(50, 44, 38, 0.12);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.82);
+  color: var(--heading-color);
+  padding: 0.3rem 0.65rem;
+  cursor: pointer;
+}
+
+.root-actions {
+  margin-bottom: 0.85rem;
 }
 
 .tree-note {

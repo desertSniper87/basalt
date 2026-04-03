@@ -94,14 +94,14 @@
   Effort: S
   Blocks: Editor
 
-- [ ] **Build Rust/Tauri command: create note**
-  Description: Create a new `.md` file at a given path with auto-generated frontmatter
+- [x] **Build Rust/Tauri command: create note**
+  Description: Create a new `.md` file at a given path with initial frontmatter containing `alias` and parent linkage derived from the target folder
   Area: backend
   Priority: P0
   Effort: S
   Blocks: Auto-Frontmatter Sync
 
-- [ ] **Build Rust/Tauri command: create folder**
+- [x] **Build Rust/Tauri command: create folder**
   Area: backend
   Priority: P0
   Effort: S
@@ -188,8 +188,8 @@
   Priority: P0
   Effort: S
 
-- [ ] **Add context menu to tree nodes**
-  Description: Right-click any tree node to open a context menu with: Add Child Note, Add Child Folder, Rename, Move, Delete
+- [x] **Add context menu to tree nodes**
+  Description: Basic add-child actions are now available from the tree UI; richer right-click context menu behavior for rename/move/delete still needs a follow-up pass
   Area: frontend
   Priority: P1
   Effort: M

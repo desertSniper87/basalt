@@ -38,12 +38,25 @@ struct NoteDocument {
   disk_hash: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CreatedPath {
+  path: String,
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WriteNotePayload {
   note_path: String,
   content: String,
   expected_hash: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateEntryPayload {
+  parent_path: String,
+  name: String,
 }
 
 fn ensure_vault_root(vault_root: &str) -> Result<PathBuf, String> {
@@ -104,6 +117,34 @@ fn resolve_note_path(root: &Path, note_path: &str) -> Result<PathBuf, String> {
   Ok(canonical)
 }
 
+fn resolve_directory_path(root: &Path, directory_path: &str) -> Result<PathBuf, String> {
+  if directory_path == "/" {
+    return Ok(root.to_path_buf());
+  }
+
+  if !directory_path.starts_with('/') {
+    return Err("Directory path must be rooted within the selected vault.".into());
+  }
+
+  let mut candidate = root.to_path_buf();
+  for segment in directory_path.trim_start_matches('/').split('/') {
+    if segment.is_empty() || segment == "." || segment == ".." {
+      return Err("Invalid directory path.".into());
+    }
+    candidate.push(segment);
+  }
+
+  let canonical = fs::canonicalize(&candidate).map_err(|error| error.to_string())?;
+  if !canonical.starts_with(root) {
+    return Err("Resolved directory path escapes the selected vault.".into());
+  }
+  if !canonical.is_dir() {
+    return Err("Parent path must point to a directory.".into());
+  }
+
+  Ok(canonical)
+}
+
 fn note_title_from_path(path: &Path) -> String {
   path
     .file_stem()
@@ -114,6 +155,46 @@ fn note_title_from_path(path: &Path) -> String {
 
 fn content_hash(content: &str) -> String {
   blake3::hash(content.as_bytes()).to_hex().to_string()
+}
+
+fn validate_entry_name(name: &str) -> Result<String, String> {
+  let trimmed = name.trim();
+  if trimmed.is_empty() {
+    return Err("Name cannot be empty.".into());
+  }
+
+  if trimmed.contains('/') || trimmed.contains('\\') {
+    return Err("Names cannot contain path separators.".into());
+  }
+
+  if trimmed == "." || trimmed == ".." {
+    return Err("Reserved path names are not allowed.".into());
+  }
+
+  Ok(trimmed.to_string())
+}
+
+fn yaml_string(value: &str) -> String {
+  format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+fn build_note_frontmatter(parent_dir: &Path, root: &Path) -> String {
+  let alias_line = format!("alias: {}", yaml_string(""));
+
+  if parent_dir == root {
+    return format!("---\n{}\n---\n\n", alias_line);
+  }
+
+  let parent_name = parent_dir
+    .file_name()
+    .and_then(|name| name.to_str())
+    .unwrap_or("parent");
+
+  format!(
+    "---\nparent: {}\n{}\n---\n\n",
+    yaml_string(&format!("[[{}]]", parent_name)),
+    alias_line
+  )
 }
 
 fn collect_tree(root: &Path, current_dir: &Path) -> Result<Vec<TreeNode>, String> {
@@ -263,6 +344,54 @@ fn write_note(
   })
 }
 
+#[tauri::command]
+fn create_note(
+  vault_root: String,
+  payload: CreateEntryPayload,
+) -> Result<CreatedPath, String> {
+  let root = ensure_vault_root(&vault_root)?;
+  let parent_dir = resolve_directory_path(&root, &payload.parent_path)?;
+  let entry_name = validate_entry_name(&payload.name)?;
+  let file_name = if entry_name.to_ascii_lowercase().ends_with(".md") {
+    entry_name
+  } else {
+    format!("{}.md", entry_name)
+  };
+  let note_path = parent_dir.join(file_name);
+
+  if note_path.exists() {
+    return Err("A note with that name already exists.".into());
+  }
+
+  let frontmatter = build_note_frontmatter(&parent_dir, &root);
+  fs::write(&note_path, frontmatter).map_err(|error| error.to_string())?;
+
+  Ok(CreatedPath {
+    path: relative_vault_path(&root, &note_path)?,
+  })
+}
+
+#[tauri::command]
+fn create_folder(
+  vault_root: String,
+  payload: CreateEntryPayload,
+) -> Result<CreatedPath, String> {
+  let root = ensure_vault_root(&vault_root)?;
+  let parent_dir = resolve_directory_path(&root, &payload.parent_path)?;
+  let entry_name = validate_entry_name(&payload.name)?;
+  let folder_path = parent_dir.join(entry_name);
+
+  if folder_path.exists() {
+    return Err("A folder with that name already exists.".into());
+  }
+
+  fs::create_dir(&folder_path).map_err(|error| error.to_string())?;
+
+  Ok(CreatedPath {
+    path: relative_vault_path(&root, &folder_path)?,
+  })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   tauri::Builder::default()
@@ -282,7 +411,9 @@ pub fn run() {
       get_initial_state,
       list_directory_tree,
       read_note,
-      write_note
+      write_note,
+      create_note,
+      create_folder
     ])
     .run(tauri::generate_context!())
     .expect("error while running tauri application");
