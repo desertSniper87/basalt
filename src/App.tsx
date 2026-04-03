@@ -275,6 +275,37 @@ function flattenTree(nodes: TreeNode[]): number {
   return count
 }
 
+function normalizeLinkTarget(value: string): string {
+  const trimmed = value.trim()
+  const wikiMatch = trimmed.match(/^\[\[(.+?)\]\]$/)
+  const unwrapped = wikiMatch ? wikiMatch[1] : trimmed
+  return unwrapped.split('#')[0].split('|')[0].trim().toLowerCase()
+}
+
+function findNotePathByTitle(nodes: TreeNode[], target: string): string | null {
+  const normalizedTarget = normalizeLinkTarget(target)
+  if (!normalizedTarget) {
+    return null
+  }
+
+  for (const node of nodes) {
+    if (node.kind === 'note') {
+      const noteTitle = node.name.replace(/\.md$/i, '').trim().toLowerCase()
+      if (noteTitle === normalizedTarget) {
+        return node.path
+      }
+      continue
+    }
+
+    const childMatch = findNotePathByTitle(node.children, target)
+    if (childMatch) {
+      return childMatch
+    }
+  }
+
+  return null
+}
+
 function TreeBranch(props: {
   nodes: TreeNode[]
   activeNotePath: string | null
@@ -435,6 +466,10 @@ function App() {
   const [draftContent, setDraftContent] = useState('')
   const [saveState, setSaveState] = useState<SaveState>('idle')
   const noteView = activeNote ? splitManagedFrontmatter(draftContent) : null
+  const siblingTargetPath =
+    noteView?.fields.sibling.trim()
+      ? findNotePathByTitle(tree, noteView.fields.sibling)
+      : null
 
   function remapActivePath(
     currentActivePath: string | null,
@@ -950,6 +985,24 @@ function App() {
             <article className="note-surface">
               <h2>{activeNote.title}</h2>
               <p className="note-meta">{activeNote.path}</p>
+              {noteView?.fields.sibling.trim() ? (
+                <div className="note-links">
+                  <span className="note-links-label">Sibling</span>
+                  {siblingTargetPath ? (
+                    <button
+                      className="note-chip"
+                      type="button"
+                      onClick={() => void handleSelectNote(siblingTargetPath)}
+                    >
+                      ↔ {noteView.fields.sibling}
+                    </button>
+                  ) : (
+                    <span className="note-chip unresolved">
+                      ↔ {noteView.fields.sibling}
+                    </span>
+                  )}
+                </div>
+              ) : null}
               {noteView ? (
                 <details className="frontmatter-panel" open>
                   <summary>Frontmatter</summary>

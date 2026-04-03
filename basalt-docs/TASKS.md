@@ -225,8 +225,8 @@
   Priority: P1
   Effort: M
 
-- [ ] **Support `sibling` frontmatter field**
-  Description: Allow user to manually set `sibling: UDP` in frontmatter; render sibling link in editor UI
+- [x] **Support `sibling` frontmatter field**
+  Description: The frontmatter UI now supports manual `sibling` edits and the editor renders a sibling chip that opens a matching note by title when one exists in the current tree
   Area: backend
   Priority: P1
   Effort: S

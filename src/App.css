@@ -207,6 +207,37 @@
   font-family: var(--mono-font);
 }
 
+.note-links {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  margin-bottom: 1rem;
+}
+
+.note-links-label {
+  color: var(--muted);
+  font-size: 0.82rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.note-chip {
+  border: 1px solid rgba(32, 71, 62, 0.16);
+  border-radius: 999px;
+  background: rgba(222, 239, 233, 0.8);
+  color: #20473e;
+  padding: 0.42rem 0.8rem;
+  font: inherit;
+  cursor: pointer;
+}
+
+.note-chip.unresolved {
+  background: rgba(240, 233, 223, 0.75);
+  color: var(--muted);
+  cursor: default;
+}
+
 .frontmatter-panel {
   margin-bottom: 1rem;
   border: 1px solid rgba(50, 44, 38, 0.12);
