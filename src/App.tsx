@@ -27,6 +27,8 @@ type InitialState = {
   vaultRoot: string
   tree: TreeNode[]
   activeNotePath: string | null
+  activeNote: NoteDocument | null
+  recoverableDrafts: RecoverableDraft[]
   startupSyncSummary: StartupSyncSummary
 }
 
@@ -286,14 +288,6 @@ async function clearNoteDraft(
   await invoke('clear_note_draft', {
     vaultRoot,
     notePath,
-  })
-}
-
-async function loadRecoverableDrafts(
-  vaultRoot: string,
-): Promise<RecoverableDraft[]> {
-  return invoke<RecoverableDraft[]>('list_recoverable_drafts', {
-    vaultRoot,
   })
 }
 
@@ -674,7 +668,7 @@ function App() {
       const initialState = await loadInitialState(vaultRoot)
       setTree(initialState.tree)
       setStartupSyncSummary(initialState.startupSyncSummary)
-      setRecoverableDrafts(await loadRecoverableDrafts(vaultRoot))
+      setRecoverableDrafts(initialState.recoverableDrafts)
 
       const nextActiveNotePath =
         preferredNotePath ?? initialState.activeNotePath ?? null
@@ -686,8 +680,15 @@ function App() {
         return
       }
 
-      const document = await loadNoteDocument(vaultRoot, nextActiveNotePath)
-      setOpenSession(createSessionFromDocument(document))
+      if (
+        initialState.activeNote &&
+        nextActiveNotePath === initialState.activeNote.path
+      ) {
+        setOpenSession(createSessionFromDocument(initialState.activeNote))
+      } else {
+        const document = await loadNoteDocument(vaultRoot, nextActiveNotePath)
+        setOpenSession(createSessionFromDocument(document))
+      }
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -715,14 +716,13 @@ function App() {
     void (async () => {
       try {
         const initialState = await loadInitialState(vaultRoot)
-        const drafts = await loadRecoverableDrafts(vaultRoot)
         if (cancelled) {
           return
         }
 
         setTree(initialState.tree)
         setStartupSyncSummary(initialState.startupSyncSummary)
-        setRecoverableDrafts(drafts)
+        setRecoverableDrafts(initialState.recoverableDrafts)
         setActiveNotePath(initialState.activeNotePath)
 
         if (!initialState.activeNotePath) {
@@ -730,13 +730,12 @@ function App() {
           return
         }
 
-        const document = await loadNoteDocument(
-          vaultRoot,
-          initialState.activeNotePath,
-        )
-
         if (!cancelled) {
-          setOpenSession(createSessionFromDocument(document))
+          if (initialState.activeNote) {
+            setOpenSession(createSessionFromDocument(initialState.activeNote))
+          } else {
+            setOpenSession(createEmptySession())
+          }
         }
       } catch (cause) {
         if (!cancelled) {

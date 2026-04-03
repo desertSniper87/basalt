@@ -375,8 +375,8 @@
   Effort: M
   Blocks: Session Journal Service, Open Document Session
 
-- [ ] **Hydrate frontend store from get initial state**
-  Description: Initialize tree state, active note metadata, startup sync warnings, and search readiness from one backend payload instead of several independent command calls
+- [x] **Hydrate frontend store from get initial state**
+  Description: Initial hydration now loads tree state, active note metadata/content, recoverable drafts, and startup sync warnings from a single backend payload
   Area: frontend
   Priority: P0
   Effort: M

@@ -31,6 +31,8 @@ struct InitialState {
   vault_root: String,
   tree: Vec<TreeNode>,
   active_note_path: Option<String>,
+  active_note: Option<NoteDocument>,
+  recoverable_drafts: Vec<RecoverableDraft>,
   startup_sync_summary: StartupSyncSummary,
 }
 
@@ -608,6 +610,23 @@ fn app_journal_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
   Ok(journal_dir)
 }
 
+fn note_document_from_path(root: &Path, resolved: &Path) -> Result<NoteDocument, String> {
+  if !is_markdown_file(resolved) {
+    return Err("Only markdown notes can be opened.".into());
+  }
+
+  let content = fs::read_to_string(resolved).map_err(|error| error.to_string())?;
+  let title = note_title_from_path(resolved);
+  let disk_hash = content_hash(&content);
+
+  Ok(NoteDocument {
+    path: relative_vault_path(root, resolved)?,
+    title,
+    content,
+    disk_hash,
+  })
+}
+
 fn journal_file_path(
   app: &tauri::AppHandle,
   vault_root: &Path,
@@ -882,10 +901,22 @@ fn get_initial_state(
   let startup_sync_summary = startup_sync_summary(&app, &root)?;
   MetadataStore::new(&app).sync_vault_snapshot(&root)?;
   let tree = collect_tree(&root, &root)?;
+  let active_note_path = first_note_path(&tree);
+  let active_note = match active_note_path.as_ref() {
+    Some(note_path) => {
+      let resolved = resolve_note_path(&root, note_path)?;
+      Some(note_document_from_path(&root, &resolved)?)
+    }
+    None => None,
+  };
+  let recoverable_drafts =
+    list_recoverable_drafts(app.clone(), root.to_string_lossy().to_string())?;
 
   Ok(InitialState {
     vault_root: root.to_string_lossy().to_string(),
-    active_note_path: first_note_path(&tree),
+    active_note_path,
+    active_note,
+    recoverable_drafts,
     tree,
     startup_sync_summary,
   })
@@ -895,21 +926,7 @@ fn get_initial_state(
 fn read_note(vault_root: String, note_path: String) -> Result<NoteDocument, String> {
   let root = ensure_vault_root(&vault_root)?;
   let resolved = resolve_note_path(&root, &note_path)?;
-
-  if !is_markdown_file(&resolved) {
-    return Err("Only markdown notes can be opened.".into());
-  }
-
-  let content = fs::read_to_string(&resolved).map_err(|error| error.to_string())?;
-  let title = note_title_from_path(&resolved);
-  let disk_hash = content_hash(&content);
-
-  Ok(NoteDocument {
-    path: relative_vault_path(&root, &resolved)?,
-    title,
-    content,
-    disk_hash,
-  })
+  note_document_from_path(&root, &resolved)
 }
 
 #[tauri::command]
