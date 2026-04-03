@@ -219,8 +219,8 @@
   Effort: M
   Blocks: Backlink Refactoring Engine
 
-- [ ] **Parse and update `parent` frontmatter on note move**
-  Description: When a note is moved to a new folder, recompute and rewrite its `parent` field
+- [x] **Parse and update `parent` frontmatter on note move**
+  Description: Moving a markdown note now rewrites its own `parent` frontmatter to match the destination folder, removing the field when moved to vault root
   Area: backend
   Priority: P1
   Effort: M

@@ -257,6 +257,95 @@ fn build_note_frontmatter(parent_dir: &Path, root: &Path, alias: &str) -> String
   )
 }
 
+fn desired_parent_value(parent_dir: &Path, root: &Path) -> Option<String> {
+  if parent_dir == root {
+    return None;
+  }
+
+  let parent_name = parent_dir
+    .file_name()
+    .and_then(|name| name.to_str())
+    .unwrap_or("parent");
+
+  Some(format!("[[{}]]", parent_name))
+}
+
+fn split_frontmatter(content: &str) -> (Option<Vec<String>>, String) {
+  if !content.starts_with("---\n") {
+    return (None, content.to_string());
+  }
+
+  let closing_index = match content.find("\n---\n") {
+    Some(index) if index >= 4 => index,
+    _ => return (None, content.to_string()),
+  };
+
+  let frontmatter = content[4..closing_index]
+    .split('\n')
+    .map(|line| line.to_string())
+    .collect::<Vec<_>>();
+  let body = content[(closing_index + 5)..].to_string();
+
+  (Some(frontmatter), body)
+}
+
+fn upsert_frontmatter_field(
+  lines: &mut Vec<String>,
+  key: &str,
+  value: Option<&str>,
+) {
+  let prefix = format!("{}:", key);
+  let mut replacement_index = None;
+  let mut index = 0usize;
+
+  while index < lines.len() {
+    if lines[index].trim_start().starts_with(&prefix) {
+      if replacement_index.is_none() {
+        replacement_index = Some(index);
+        index += 1;
+      } else {
+        lines.remove(index);
+      }
+    } else {
+      index += 1;
+    }
+  }
+
+  match (replacement_index, value) {
+    (Some(line_index), Some(next_value)) => {
+      lines[line_index] = format!("{}: {}", key, yaml_string(next_value));
+    }
+    (Some(line_index), None) => {
+      lines.remove(line_index);
+    }
+    (None, Some(next_value)) => {
+      lines.push(format!("{}: {}", key, yaml_string(next_value)));
+    }
+    (None, None) => {}
+  }
+}
+
+fn rewrite_parent_frontmatter(
+  note_path: &Path,
+  target_parent: &Path,
+  root: &Path,
+) -> Result<(), String> {
+  let content = fs::read_to_string(note_path).map_err(|error| error.to_string())?;
+  let (frontmatter, body) = split_frontmatter(&content);
+  let mut lines = frontmatter.unwrap_or_default();
+  let next_parent = desired_parent_value(target_parent, root);
+
+  upsert_frontmatter_field(&mut lines, "parent", next_parent.as_deref());
+
+  let next_content = if lines.is_empty() {
+    body
+  } else {
+    format!("---\n{}\n---\n{}", lines.join("\n"), body)
+  };
+
+  fs::write(note_path, next_content).map_err(|error| error.to_string())
+}
+
 fn collect_tree(root: &Path, current_dir: &Path) -> Result<Vec<TreeNode>, String> {
   let mut entries = fs::read_dir(current_dir)
     .map_err(|error| error.to_string())?
@@ -513,6 +602,10 @@ fn move_entry(
   }
 
   fs::rename(&current_path, &target_path).map_err(|error| error.to_string())?;
+
+  if target_path.is_file() && is_markdown_file(&target_path) {
+    rewrite_parent_frontmatter(&target_path, &target_parent, &root)?;
+  }
 
   Ok(CreatedPath {
     path: relative_vault_path(&root, &target_path)?,
