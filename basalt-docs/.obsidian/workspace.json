@@ -11,14 +11,12 @@
             "id": "7f55f992ee3f65a7",
             "type": "leaf",
             "state": {
-              "type": "markdown",
+              "type": "excalidraw",
               "state": {
-                "file": "2-architecture/decisions/ADR-006-progressive-loading-and-readiness-policy.md",
-                "mode": "source",
-                "source": false
+                "file": "6-deployment/deployment-diagram.excalidraw"
               },
-              "icon": "lucide-file",
-              "title": "ADR-006-progressive-loading-and-readiness-policy"
+              "icon": "excalidraw-icon",
+              "title": "deployment-diagram"
             }
           }
         ]
@@ -94,7 +92,7 @@
             "state": {
               "type": "backlink",
               "state": {
-                "file": "2-architecture/decisions/ADR-006-progressive-loading-and-readiness-policy.md",
+                "file": "6-deployment/deployment-diagram.excalidraw",
                 "collapseAll": false,
                 "extraContext": false,
                 "sortOrder": "alphabetical",
@@ -104,7 +102,7 @@
                 "unlinkedCollapsed": true
               },
               "icon": "links-coming-in",
-              "title": "Backlinks for ADR-006-progressive-loading-and-readiness-policy"
+              "title": "Backlinks for deployment-diagram"
             }
           },
           {
@@ -113,12 +111,12 @@
             "state": {
               "type": "outgoing-link",
               "state": {
-                "file": "2-architecture/decisions/ADR-006-progressive-loading-and-readiness-policy.md",
+                "file": "6-deployment/deployment-diagram.excalidraw",
                 "linksCollapsed": false,
                 "unlinkedCollapsed": true
               },
               "icon": "links-going-out",
-              "title": "Outgoing links from ADR-006-progressive-loading-and-readiness-policy"
+              "title": "Outgoing links from deployment-diagram"
             }
           },
           {
@@ -156,13 +154,13 @@
             "state": {
               "type": "outline",
               "state": {
-                "file": "2-architecture/decisions/ADR-006-progressive-loading-and-readiness-policy.md",
+                "file": "6-deployment/deployment-diagram.excalidraw",
                 "followCursor": false,
                 "showSearch": false,
                 "searchQuery": ""
               },
               "icon": "lucide-list",
-              "title": "Outline of ADR-006-progressive-loading-and-readiness-policy"
+              "title": "Outline of deployment-diagram"
             }
           }
         ]
@@ -186,12 +184,13 @@
   },
   "active": "7f55f992ee3f65a7",
   "lastOpenFiles": [
+    "README.md",
+    "2-architecture/decisions/ADR-006-progressive-loading-and-readiness-policy.md",
     "2-architecture/decisions/ADR-005-draft-recovery-and-crash-safety.md",
     "2-architecture/decisions/ADR-001-runtime-services-and-initialization-flow.md",
     "2-architecture/decisions/ADR-002-vault-metadata-conflict-handling-and-event-semantics.md",
     "2-architecture/decisions/ADR-003-domain-ownership-and-backend-module-boundaries.md",
     "4-algorithms/open-edit-save-sequence.excalidraw",
-    "2-architecture/decisions/ADR-006-progressive-loading-and-readiness-policy.md",
     "4-algorithms/README.md",
     "2-architecture/er-diagram.excalidraw",
     "2-architecture/component-diagram.excalidraw",
@@ -209,7 +208,6 @@
     "2-architecture/decisions",
     "6-deployment/README.md",
     "2-architecture/README.md",
-    "README.md",
     "GOAL.md"
   ]
 }

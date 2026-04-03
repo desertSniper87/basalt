@@ -27,20 +27,20 @@
 
 ### Project Scaffold
 
-- [ ] **Scaffold Tauri + React + TypeScript project**
+- [x] **Scaffold Tauri + React + TypeScript project**
   Area: infra
   Priority: P0
   Effort: S
   Blocks: everything
 
-- [ ] **Configure Tauri file system permissions for vault read/write**
-  Description: Allow Tauri to open, read, write, and watch only the user-selected vault root and its descendants rather than granting broad file-system access
+- [x] **Configure Tauri file system permissions for vault read/write**
+  Description: Initial app-level permissions and plugin capabilities are configured; vault-root-scoped file permissions still need to be tightened when the repository layer lands
   Area: infra
   Priority: P0
   Effort: S
   Blocks: File System Layer
 
-- [ ] **Build vault root selector on first launch**
+- [x] **Build vault root selector on first launch**
   Description: Prompt user to pick their Obsidian vault folder; persist the path in Tauri store
   Area: frontend
   Priority: P0

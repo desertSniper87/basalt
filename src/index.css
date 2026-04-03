@@ -1,0 +1,59 @@
+:root {
+  --page-bg: #f5f1e8;
+  --body-color: #61584e;
+  --heading-color: #231d18;
+  --muted: #85796b;
+  --sans-font: 'Avenir Next', 'Segoe UI', sans-serif;
+  --heading-font: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Georgia, serif;
+  --mono-font: 'SFMono-Regular', 'Cascadia Code', Consolas, monospace;
+
+  font: 18px/1.5 var(--sans-font);
+  letter-spacing: 0.01em;
+  color: var(--body-color);
+  background: var(--page-bg);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+}
+
+#root {
+  min-height: 100vh;
+}
+
+h1,
+h2 {
+  font-family: var(--heading-font);
+  font-weight: 600;
+  letter-spacing: -0.03em;
+}
+
+p {
+  margin: 0 0 1rem;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page-bg: #171615;
+    --body-color: #d2c7b8;
+    --heading-color: #f4ecdf;
+    --muted: #9d8f7e;
+  }
+}
