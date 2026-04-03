@@ -1,3 +1,195 @@
+use serde::Serialize;
+use std::{
+  fs,
+  path::{Component, Path, PathBuf},
+};
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TreeNode {
+  name: String,
+  path: String,
+  kind: TreeNodeKind,
+  children: Vec<TreeNode>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum TreeNodeKind {
+  Directory,
+  Note,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InitialState {
+  vault_root: String,
+  tree: Vec<TreeNode>,
+  active_note_path: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NoteDocument {
+  path: String,
+  title: String,
+  content: String,
+}
+
+fn ensure_vault_root(vault_root: &str) -> Result<PathBuf, String> {
+  let root = PathBuf::from(vault_root);
+  if !root.is_dir() {
+    return Err("Vault root must point to an existing directory.".into());
+  }
+
+  fs::canonicalize(root).map_err(|error| error.to_string())
+}
+
+fn is_markdown_file(path: &Path) -> bool {
+  path
+    .extension()
+    .and_then(|extension| extension.to_str())
+    .map(|extension| extension.eq_ignore_ascii_case("md"))
+    .unwrap_or(false)
+}
+
+fn relative_vault_path(root: &Path, path: &Path) -> Result<String, String> {
+  let relative = path
+    .strip_prefix(root)
+    .map_err(|_| "Path is outside the selected vault.".to_string())?;
+
+  let parts = relative
+    .components()
+    .filter_map(|component| match component {
+      Component::Normal(part) => Some(part.to_string_lossy().to_string()),
+      _ => None,
+    })
+    .collect::<Vec<_>>();
+
+  if parts.is_empty() {
+    Ok("/".into())
+  } else {
+    Ok(format!("/{}", parts.join("/")))
+  }
+}
+
+fn resolve_note_path(root: &Path, note_path: &str) -> Result<PathBuf, String> {
+  if !note_path.starts_with('/') {
+    return Err("Note path must be rooted within the selected vault.".into());
+  }
+
+  let mut candidate = root.to_path_buf();
+  for segment in note_path.trim_start_matches('/').split('/') {
+    if segment.is_empty() || segment == "." || segment == ".." {
+      return Err("Invalid note path.".into());
+    }
+    candidate.push(segment);
+  }
+
+  let canonical = fs::canonicalize(&candidate).map_err(|error| error.to_string())?;
+  if !canonical.starts_with(root) {
+    return Err("Resolved note path escapes the selected vault.".into());
+  }
+
+  Ok(canonical)
+}
+
+fn collect_tree(root: &Path, current_dir: &Path) -> Result<Vec<TreeNode>, String> {
+  let mut entries = fs::read_dir(current_dir)
+    .map_err(|error| error.to_string())?
+    .filter_map(|entry| entry.ok())
+    .collect::<Vec<_>>();
+
+  entries.sort_by_key(|entry| entry.file_name().to_string_lossy().to_lowercase());
+
+  let mut directories = Vec::new();
+  let mut notes = Vec::new();
+
+  for entry in entries {
+    let path = entry.path();
+    let metadata = entry.metadata().map_err(|error| error.to_string())?;
+    let name = entry.file_name().to_string_lossy().to_string();
+
+    if metadata.is_dir() {
+      directories.push(TreeNode {
+        name,
+        path: relative_vault_path(root, &path)?,
+        kind: TreeNodeKind::Directory,
+        children: collect_tree(root, &path)?,
+      });
+      continue;
+    }
+
+    if metadata.is_file() && is_markdown_file(&path) {
+      notes.push(TreeNode {
+        name,
+        path: relative_vault_path(root, &path)?,
+        kind: TreeNodeKind::Note,
+        children: Vec::new(),
+      });
+    }
+  }
+
+  directories.extend(notes);
+  Ok(directories)
+}
+
+fn first_note_path(nodes: &[TreeNode]) -> Option<String> {
+  for node in nodes {
+    match node.kind {
+      TreeNodeKind::Note => return Some(node.path.clone()),
+      TreeNodeKind::Directory => {
+        if let Some(path) = first_note_path(&node.children) {
+          return Some(path);
+        }
+      }
+    }
+  }
+
+  None
+}
+
+#[tauri::command]
+fn list_directory_tree(vault_root: String) -> Result<Vec<TreeNode>, String> {
+  let root = ensure_vault_root(&vault_root)?;
+  collect_tree(&root, &root)
+}
+
+#[tauri::command]
+fn get_initial_state(vault_root: String) -> Result<InitialState, String> {
+  let root = ensure_vault_root(&vault_root)?;
+  let tree = collect_tree(&root, &root)?;
+
+  Ok(InitialState {
+    vault_root: root.to_string_lossy().to_string(),
+    active_note_path: first_note_path(&tree),
+    tree,
+  })
+}
+
+#[tauri::command]
+fn read_note(vault_root: String, note_path: String) -> Result<NoteDocument, String> {
+  let root = ensure_vault_root(&vault_root)?;
+  let resolved = resolve_note_path(&root, &note_path)?;
+
+  if !is_markdown_file(&resolved) {
+    return Err("Only markdown notes can be opened.".into());
+  }
+
+  let content = fs::read_to_string(&resolved).map_err(|error| error.to_string())?;
+  let title = resolved
+    .file_stem()
+    .and_then(|stem| stem.to_str())
+    .map(|stem| stem.to_string())
+    .unwrap_or_else(|| "Untitled note".into());
+
+  Ok(NoteDocument {
+    path: relative_vault_path(&root, &resolved)?,
+    title,
+    content,
+  })
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   tauri::Builder::default()
@@ -13,6 +205,11 @@ pub fn run() {
       }
       Ok(())
     })
+    .invoke_handler(tauri::generate_handler![
+      get_initial_state,
+      list_directory_tree,
+      read_note
+    ])
     .run(tauri::generate_context!())
     .expect("error while running tauri application");
 }

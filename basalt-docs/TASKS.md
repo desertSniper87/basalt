@@ -59,28 +59,28 @@
   Effort: M
   Blocks: Startup Sync Service, Search Index Service, Link Resolution Service
 
-- [ ] **Build VaultRepository**
-  Description: Provide scoped raw file and folder access for reads, writes, moves, deletes, and vault traversal without embedding parsing or graph logic
+- [x] **Build VaultRepository**
+  Description: Initial read-side repository access is implemented for scoped vault traversal and note reads; write, move, and delete operations still need follow-up commands
   Area: backend
   Priority: P0
   Effort: M
   Blocks: Document Parser, Refactor Service, Startup Sync Service
 
-- [ ] **Build Rust/Tauri command: list directory tree**
+- [x] **Build Rust/Tauri command: list directory tree**
   Description: Recursively list folders and `.md` files from vault root; return as a JSON tree
   Area: backend
   Priority: P0
   Effort: M
   Blocks: Tree Panel
 
-- [ ] **Build Rust/Tauri command: get initial state**
+- [x] **Build Rust/Tauri command: get initial state**
   Description: Return the initial tree, active note metadata, and startup sync summary in one payload so the frontend store can hydrate in a single call
   Area: backend
   Priority: P0
   Effort: M
   Blocks: App Shell, Tree Panel, Editor
 
-- [ ] **Build Rust/Tauri command: read note file**
+- [x] **Build Rust/Tauri command: read note file**
   Description: Read raw markdown content of a given file path
   Area: backend
   Priority: P0

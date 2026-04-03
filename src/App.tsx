@@ -1,10 +1,32 @@
 import { useEffect, useState } from 'react'
+import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import { LazyStore } from '@tauri-apps/plugin-store'
 import './App.css'
 
 const VAULT_ROOT_KEY = 'vaultRoot'
 const store = new LazyStore('basalt-settings.json')
+
+type TreeNodeKind = 'directory' | 'note'
+
+type TreeNode = {
+  name: string
+  path: string
+  kind: TreeNodeKind
+  children: TreeNode[]
+}
+
+type InitialState = {
+  vaultRoot: string
+  tree: TreeNode[]
+  activeNotePath: string | null
+}
+
+type NoteDocument = {
+  path: string
+  title: string
+  content: string
+}
 
 async function readVaultRoot(): Promise<string | null> {
   try {
@@ -31,11 +53,78 @@ async function persistVaultRoot(path: string): Promise<void> {
   window.localStorage.setItem(VAULT_ROOT_KEY, path)
 }
 
+async function loadInitialState(vaultRoot: string): Promise<InitialState> {
+  return invoke<InitialState>('get_initial_state', { vaultRoot })
+}
+
+async function loadNoteDocument(
+  vaultRoot: string,
+  notePath: string,
+): Promise<NoteDocument> {
+  return invoke<NoteDocument>('read_note', { vaultRoot, notePath })
+}
+
+function flattenTree(nodes: TreeNode[]): number {
+  let count = 0
+  for (const node of nodes) {
+    count += 1
+    count += flattenTree(node.children)
+  }
+  return count
+}
+
+function TreeBranch(props: {
+  nodes: TreeNode[]
+  activeNotePath: string | null
+  onSelectNote: (notePath: string) => void
+}) {
+  const { nodes, activeNotePath, onSelectNote } = props
+
+  return (
+    <ul className="tree-list">
+      {nodes.map((node) => {
+        const isActive = node.path === activeNotePath
+
+        return (
+          <li key={node.path}>
+            {node.kind === 'directory' ? (
+              <details className="tree-directory" open>
+                <summary>{node.name}</summary>
+                {node.children.length > 0 ? (
+                  <TreeBranch
+                    nodes={node.children}
+                    activeNotePath={activeNotePath}
+                    onSelectNote={onSelectNote}
+                  />
+                ) : (
+                  <p className="tree-empty">No notes yet</p>
+                )}
+              </details>
+            ) : (
+              <button
+                className={`tree-note${isActive ? ' active' : ''}`}
+                onClick={() => onSelectNote(node.path)}
+                type="button"
+              >
+                {node.name.replace(/\.md$/i, '')}
+              </button>
+            )}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
 function App() {
   const [vaultRoot, setVaultRoot] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [picking, setPicking] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [workspaceLoading, setWorkspaceLoading] = useState(false)
+  const [tree, setTree] = useState<TreeNode[]>([])
+  const [activeNotePath, setActiveNotePath] = useState<string | null>(null)
+  const [activeNote, setActiveNote] = useState<NoteDocument | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -94,6 +183,91 @@ function App() {
     }
   }
 
+  useEffect(() => {
+    if (!vaultRoot) {
+      setTree([])
+      setActiveNotePath(null)
+      setActiveNote(null)
+      return
+    }
+
+    let cancelled = false
+    setWorkspaceLoading(true)
+    setError(null)
+
+    void (async () => {
+      try {
+        const initialState = await loadInitialState(vaultRoot)
+        if (cancelled) {
+          return
+        }
+
+        setTree(initialState.tree)
+        setActiveNotePath(initialState.activeNotePath)
+
+        if (!initialState.activeNotePath) {
+          setActiveNote(null)
+          return
+        }
+
+        const document = await loadNoteDocument(
+          vaultRoot,
+          initialState.activeNotePath,
+        )
+
+        if (!cancelled) {
+          setActiveNote(document)
+        }
+      } catch (cause) {
+        if (!cancelled) {
+          setError(
+            cause instanceof Error
+              ? cause.message
+              : 'Unable to load the selected vault.',
+          )
+          setTree([])
+          setActiveNotePath(null)
+          setActiveNote(null)
+        }
+      } finally {
+        if (!cancelled) {
+          setWorkspaceLoading(false)
+        }
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [vaultRoot])
+
+  async function handleSelectNote(notePath: string) {
+    if (!vaultRoot) {
+      return
+    }
+
+    setActiveNotePath(notePath)
+    setWorkspaceLoading(true)
+    setError(null)
+
+    try {
+      const document = await loadNoteDocument(vaultRoot, notePath)
+      setActiveNote(document)
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : 'Unable to read the selected note.',
+      )
+    } finally {
+      setWorkspaceLoading(false)
+    }
+  }
+
+  const workspaceReady = Boolean(vaultRoot && tree.length > 0)
+  const noteCount = flattenTree(tree.filter((node) => node.kind === 'directory')) +
+    tree.filter((node) => node.kind === 'note').length
+
   return (
     <main className="app-shell">
       <section className="hero-panel">
@@ -106,7 +280,13 @@ function App() {
 
         <div className="status-strip" aria-live="polite">
           <span>{loading ? 'Loading saved vault…' : 'Workspace bootstrap ready'}</span>
-          <span>{vaultRoot ? 'Vault remembered' : 'No vault selected yet'}</span>
+          <span>
+            {workspaceLoading
+              ? 'Scanning vault…'
+              : vaultRoot
+                ? 'Vault remembered'
+                : 'No vault selected yet'}
+          </span>
         </div>
       </section>
 
@@ -135,23 +315,62 @@ function App() {
 
           <div className="preview-grid">
             <article>
-              <p className="preview-kicker">Phase 1</p>
-              <h2>Persist the vault root</h2>
+              <p className="preview-kicker">Repository</p>
+              <h2>{workspaceReady ? `${noteCount} nodes indexed` : 'Awaiting vault load'}</h2>
               <p>
-                The selected path is stored in the Tauri store and mirrored to
-                local browser storage as a preview fallback.
+                Basalt now asks the Rust side for the tree structure and opens
+                the first markdown note as the initial workspace document.
               </p>
             </article>
             <article>
               <p className="preview-kicker">Next</p>
-              <h2>Tree + editor shell</h2>
+              <h2>Mutations + frontmatter</h2>
               <p>
-                The next implementation step is wiring the selected root into
-                the repository layer and rendering the initial workspace shell.
+                The next implementation step is write commands, frontmatter
+                sync, and tree interactions such as rename and add-child flows.
               </p>
             </article>
           </div>
         </div>
+      </section>
+
+      <section className="workspace-shell">
+        <aside className="tree-panel">
+          <div className="panel-heading">
+            <p className="card-label">Tree</p>
+            <span>{tree.length > 0 ? `${noteCount} items` : 'No notes yet'}</span>
+          </div>
+
+          {workspaceReady ? (
+            <TreeBranch
+              nodes={tree}
+              activeNotePath={activeNotePath}
+              onSelectNote={handleSelectNote}
+            />
+          ) : (
+            <p className="workspace-placeholder">
+              Select a vault that contains markdown notes to populate the tree.
+            </p>
+          )}
+        </aside>
+
+        <section className="editor-panel">
+          <div className="panel-heading">
+            <p className="card-label">Editor shell</p>
+            <span>{activeNote ? activeNote.path : 'No note open'}</span>
+          </div>
+
+          {activeNote ? (
+            <article className="note-surface">
+              <h2>{activeNote.title}</h2>
+              <pre>{activeNote.content}</pre>
+            </article>
+          ) : (
+            <p className="workspace-placeholder">
+              Open a note from the tree to inspect its raw markdown content.
+            </p>
+          )}
+        </section>
       </section>
     </main>
   )
