@@ -425,6 +425,17 @@
   margin-bottom: 0;
 }
 
+.startup-sync-panel {
+  margin-top: 1rem;
+}
+
+.conflict-path-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  margin-top: 0.9rem;
+}
+
 .preview-grid {
   margin-top: 2rem;
   display: grid;

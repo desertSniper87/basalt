@@ -131,8 +131,8 @@
   Priority: P1
   Effort: M
 
-- [ ] **Build startup sync service**
-  Description: On launch, compare on-disk mtimes and content hashes against the metadata store to classify files as reindex-only, unchanged, or conflicting
+- [x] **Build startup sync service**
+  Description: Launch now compares current markdown note mtimes and hashes against the persisted metadata snapshot and reports unchanged, reindex, and conflict-risk counts through `get initial state`
   Area: backend
   Priority: P1
   Effort: M

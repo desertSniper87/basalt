@@ -1119,7 +1119,7 @@ function App() {
           : 'Index idle',
     startupSyncSummary?.conflictCount
       ? `Startup conflicts: ${startupSyncSummary.conflictCount}`
-        : 'Index idle',
+      : 'Startup conflicts: clear',
     recoverableDrafts.length > 0
       ? `Recovered drafts: ${recoverableDrafts.length} need review`
       : 'Recovery clear',
