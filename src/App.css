@@ -354,6 +354,61 @@
   color: #8b3b24;
 }
 
+.recovery-panel {
+  margin-top: 1.5rem;
+  padding: 1.1rem;
+  border-radius: 20px;
+  background: rgba(249, 241, 230, 0.9);
+  border: 1px solid rgba(139, 59, 36, 0.12);
+}
+
+.recovery-panel h2 {
+  margin: 0 0 0.9rem;
+  font-size: 1.1rem;
+}
+
+.recovery-list {
+  display: grid;
+  gap: 0.9rem;
+}
+
+.recovery-card {
+  padding: 1rem;
+  border-radius: 16px;
+  background: rgba(255, 252, 248, 0.88);
+  border: 1px solid rgba(50, 44, 38, 0.1);
+}
+
+.recovery-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  align-items: baseline;
+  margin-bottom: 0.8rem;
+}
+
+.recovery-header span {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.recovery-diff {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.8rem;
+  margin-bottom: 0.9rem;
+}
+
+.recovery-diff > div {
+  padding: 0.8rem;
+  border-radius: 14px;
+  background: rgba(240, 233, 223, 0.55);
+}
+
+.recovery-diff p:last-child {
+  margin-bottom: 0;
+}
+
 .preview-grid {
   margin-top: 2rem;
   display: grid;
@@ -399,6 +454,10 @@
   }
 
   .frontmatter-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .recovery-diff {
     grid-template-columns: 1fr;
   }
 

@@ -165,8 +165,8 @@
   Effort: M
   Blocks: Open Document Session, Sync Conflict Service
 
-- [ ] **Build draft recovery flow on launch**
-  Description: Detect recoverable drafts, show a recovery diff/review experience, and let the user restore or discard crash-recovered work explicitly
+- [x] **Build draft recovery flow on launch**
+  Description: Launch now surfaces recoverable drafts, shows a draft-vs-disk review preview, and lets the user explicitly restore a draft into the editor session or discard it
   Area: frontend
   Priority: P1
   Effort: M

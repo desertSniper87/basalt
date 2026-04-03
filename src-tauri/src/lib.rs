@@ -96,7 +96,7 @@ struct JournalDraftPayload {
   disk_hash: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct JournalDraftRecord {
   vault_root: String,
@@ -104,6 +104,18 @@ struct JournalDraftRecord {
   content: String,
   disk_hash: String,
   updated_at_ms: u128,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecoverableDraft {
+  note_path: String,
+  content: String,
+  draft_disk_hash: String,
+  current_disk_hash: Option<String>,
+  current_content: Option<String>,
+  updated_at_ms: u128,
+  note_exists: bool,
 }
 
 struct FrontmatterMutationService<'a> {
@@ -616,6 +628,71 @@ fn clear_note_draft(
 }
 
 #[tauri::command]
+fn list_recoverable_drafts(
+  app: tauri::AppHandle,
+  vault_root: String,
+) -> Result<Vec<RecoverableDraft>, String> {
+  let root = ensure_vault_root(&vault_root)?;
+  let journal_dir = app_journal_dir(&app)?;
+  let mut drafts = Vec::new();
+
+  for entry in fs::read_dir(&journal_dir).map_err(|error| error.to_string())? {
+    let entry = match entry {
+      Ok(value) => value,
+      Err(_) => continue,
+    };
+    let path = entry.path();
+
+    if path.extension().and_then(|value| value.to_str()) != Some("json") {
+      continue;
+    }
+
+    let raw = match fs::read_to_string(&path) {
+      Ok(value) => value,
+      Err(_) => continue,
+    };
+    let record = match serde_json::from_str::<JournalDraftRecord>(&raw) {
+      Ok(value) => value,
+      Err(_) => continue,
+    };
+
+    if record.vault_root != root.to_string_lossy() {
+      continue;
+    }
+
+    let resolved_note = resolve_note_path(&root, &record.note_path);
+    let (note_exists, current_disk_hash, current_content) = match resolved_note {
+      Ok(note_path) if note_path.is_file() && is_markdown_file(&note_path) => {
+        match fs::read_to_string(&note_path) {
+          Ok(current) => {
+            let current_hash = content_hash(&current);
+            if current_hash == content_hash(&record.content) {
+              continue;
+            }
+            (true, Some(current_hash), Some(current))
+          }
+          Err(_) => (false, None, None),
+        }
+      }
+      _ => (false, None, None),
+    };
+
+    drafts.push(RecoverableDraft {
+      note_path: record.note_path,
+      content: record.content,
+      draft_disk_hash: record.disk_hash,
+      current_disk_hash,
+      current_content,
+      updated_at_ms: record.updated_at_ms,
+      note_exists,
+    });
+  }
+
+  drafts.sort_by(|left, right| right.updated_at_ms.cmp(&left.updated_at_ms));
+  Ok(drafts)
+}
+
+#[tauri::command]
 fn create_folder(
   vault_root: String,
   payload: CreateEntryPayload,
@@ -752,6 +829,7 @@ pub fn run() {
       write_note,
       journal_note_draft,
       clear_note_draft,
+      list_recoverable_drafts,
       create_note,
       create_folder,
       rename_entry,

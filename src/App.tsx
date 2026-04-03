@@ -37,6 +37,16 @@ type DeletedPath = {
   deletedPath: string
 }
 
+type RecoverableDraft = {
+  notePath: string
+  content: string
+  draftDiskHash: string
+  currentDiskHash: string | null
+  currentContent: string | null
+  updatedAtMs: number
+  noteExists: boolean
+}
+
 type SaveState = 'idle' | 'dirty' | 'saving' | 'saved' | 'error' | 'conflict'
 
 type OpenDocumentSession = {
@@ -271,6 +281,14 @@ async function clearNoteDraft(
   })
 }
 
+async function loadRecoverableDrafts(
+  vaultRoot: string,
+): Promise<RecoverableDraft[]> {
+  return invoke<RecoverableDraft[]>('list_recoverable_drafts', {
+    vaultRoot,
+  })
+}
+
 async function createNote(
   vaultRoot: string,
   parentPath: string,
@@ -377,6 +395,14 @@ function findNotePathByTitle(nodes: TreeNode[], target: string): string | null {
   }
 
   return null
+}
+
+function previewSnippet(content: string | null): string {
+  if (!content) {
+    return 'No current disk content available.'
+  }
+
+  return content.replace(/\s+/g, ' ').trim().slice(0, 180) || 'Empty note'
 }
 
 function TreeBranch(props: {
@@ -534,6 +560,7 @@ function App() {
   const [error, setError] = useState<string | null>(null)
   const [workspaceLoading, setWorkspaceLoading] = useState(false)
   const [tree, setTree] = useState<TreeNode[]>([])
+  const [recoverableDrafts, setRecoverableDrafts] = useState<RecoverableDraft[]>([])
   const [activeNotePath, setActiveNotePath] = useState<string | null>(null)
   const [openSession, setOpenSession] = useState<OpenDocumentSession>(
     createEmptySession(),
@@ -637,6 +664,7 @@ function App() {
     try {
       const initialState = await loadInitialState(vaultRoot)
       setTree(initialState.tree)
+      setRecoverableDrafts(await loadRecoverableDrafts(vaultRoot))
 
       const nextActiveNotePath =
         preferredNotePath ?? initialState.activeNotePath ?? null
@@ -676,11 +704,13 @@ function App() {
     void (async () => {
       try {
         const initialState = await loadInitialState(vaultRoot)
+        const drafts = await loadRecoverableDrafts(vaultRoot)
         if (cancelled) {
           return
         }
 
         setTree(initialState.tree)
+        setRecoverableDrafts(drafts)
         setActiveNotePath(initialState.activeNotePath)
 
         if (!initialState.activeNotePath) {
@@ -721,6 +751,61 @@ function App() {
       cancelled = true
     }
   }, [vaultRoot])
+
+  async function handleRestoreDraft(draft: RecoverableDraft) {
+    if (!vaultRoot) {
+      return
+    }
+
+    if (!draft.noteExists) {
+      setError(
+        'This recovery draft belongs to a note that no longer exists on disk. Discard it or restore support for deleted notes later.',
+      )
+      return
+    }
+
+    setWorkspaceLoading(true)
+    setError(null)
+
+    try {
+      const document = await loadNoteDocument(vaultRoot, draft.notePath)
+      setActiveNotePath(draft.notePath)
+      setOpenSession({
+        note: document,
+        draftContent: draft.content,
+        saveState: 'dirty',
+        lastKnownDiskHash: document.diskHash,
+        conflictMessage: 'Recovered unsaved draft loaded into the editor.',
+      })
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : 'Unable to restore the selected draft.',
+      )
+    } finally {
+      setWorkspaceLoading(false)
+    }
+  }
+
+  async function handleDiscardDraft(notePath: string) {
+    if (!vaultRoot) {
+      return
+    }
+
+    try {
+      await clearNoteDraft(vaultRoot, notePath)
+      setRecoverableDrafts((current) =>
+        current.filter((draft) => draft.notePath !== notePath),
+      )
+    } catch (cause) {
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : 'Unable to discard the selected draft.',
+      )
+    }
+  }
 
   async function handleSelectNote(notePath: string) {
     if (!vaultRoot) {
@@ -1051,6 +1136,53 @@ function App() {
           </div>
 
           {error ? <p className="message error">{error}</p> : null}
+          {recoverableDrafts.length > 0 ? (
+            <section className="recovery-panel">
+              <p className="preview-kicker">Recovered drafts</p>
+              <h2>{recoverableDrafts.length} draft{recoverableDrafts.length === 1 ? '' : 's'} need review</h2>
+              <div className="recovery-list">
+                {recoverableDrafts.map((draft) => (
+                  <article key={draft.notePath} className="recovery-card">
+                    <div className="recovery-header">
+                      <strong>{draft.notePath}</strong>
+                      <span>
+                        {new Date(draft.updatedAtMs).toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="recovery-diff">
+                      <div>
+                        <p className="preview-kicker">Recovered draft</p>
+                        <p>{previewSnippet(draft.content)}</p>
+                      </div>
+                      <div>
+                        <p className="preview-kicker">Current disk</p>
+                        <p>
+                          {draft.noteExists
+                            ? previewSnippet(draft.currentContent)
+                            : 'Note no longer exists on disk.'}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="tree-actions">
+                      <button
+                        type="button"
+                        onClick={() => void handleRestoreDraft(draft)}
+                        disabled={!draft.noteExists}
+                      >
+                        Restore into editor
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleDiscardDraft(draft.notePath)}
+                      >
+                        Discard draft
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </section>
+          ) : null}
 
           <div className="preview-grid">
             <article>
