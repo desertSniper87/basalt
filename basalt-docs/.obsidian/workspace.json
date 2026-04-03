@@ -1,0 +1,215 @@
+{
+  "main": {
+    "id": "a0c125dd0d731238",
+    "type": "split",
+    "children": [
+      {
+        "id": "4c9fe5b5576f4ff4",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "7f55f992ee3f65a7",
+            "type": "leaf",
+            "state": {
+              "type": "markdown",
+              "state": {
+                "file": "2-architecture/decisions/ADR-006-progressive-loading-and-readiness-policy.md",
+                "mode": "source",
+                "source": false
+              },
+              "icon": "lucide-file",
+              "title": "ADR-006-progressive-loading-and-readiness-policy"
+            }
+          }
+        ]
+      }
+    ],
+    "direction": "vertical"
+  },
+  "left": {
+    "id": "d75245afe18961c4",
+    "type": "split",
+    "children": [
+      {
+        "id": "9c0951f9ad34d821",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "f482cb2bd1c9acf6",
+            "type": "leaf",
+            "state": {
+              "type": "file-explorer",
+              "state": {
+                "sortOrder": "alphabetical",
+                "autoReveal": false
+              },
+              "icon": "lucide-folder-closed",
+              "title": "Files"
+            }
+          },
+          {
+            "id": "75262c2fe9d88bf2",
+            "type": "leaf",
+            "state": {
+              "type": "search",
+              "state": {
+                "query": "",
+                "matchingCase": false,
+                "explainSearch": false,
+                "collapseAll": false,
+                "extraContext": false,
+                "sortOrder": "alphabetical"
+              },
+              "icon": "lucide-search",
+              "title": "Search"
+            }
+          },
+          {
+            "id": "b65fa01eaa453646",
+            "type": "leaf",
+            "state": {
+              "type": "bookmarks",
+              "state": {},
+              "icon": "lucide-bookmark",
+              "title": "Bookmarks"
+            }
+          }
+        ]
+      }
+    ],
+    "direction": "horizontal",
+    "width": 300
+  },
+  "right": {
+    "id": "3462d7f69fdf8adc",
+    "type": "split",
+    "children": [
+      {
+        "id": "ada914bc96105c10",
+        "type": "tabs",
+        "children": [
+          {
+            "id": "ad98c4e83f59f9e8",
+            "type": "leaf",
+            "state": {
+              "type": "backlink",
+              "state": {
+                "file": "2-architecture/decisions/ADR-006-progressive-loading-and-readiness-policy.md",
+                "collapseAll": false,
+                "extraContext": false,
+                "sortOrder": "alphabetical",
+                "showSearch": false,
+                "searchQuery": "",
+                "backlinkCollapsed": false,
+                "unlinkedCollapsed": true
+              },
+              "icon": "links-coming-in",
+              "title": "Backlinks for ADR-006-progressive-loading-and-readiness-policy"
+            }
+          },
+          {
+            "id": "0cd055e484c85555",
+            "type": "leaf",
+            "state": {
+              "type": "outgoing-link",
+              "state": {
+                "file": "2-architecture/decisions/ADR-006-progressive-loading-and-readiness-policy.md",
+                "linksCollapsed": false,
+                "unlinkedCollapsed": true
+              },
+              "icon": "links-going-out",
+              "title": "Outgoing links from ADR-006-progressive-loading-and-readiness-policy"
+            }
+          },
+          {
+            "id": "3fc13954a52e3dca",
+            "type": "leaf",
+            "state": {
+              "type": "tag",
+              "state": {
+                "sortOrder": "frequency",
+                "useHierarchy": true,
+                "showSearch": false,
+                "searchQuery": ""
+              },
+              "icon": "lucide-tags",
+              "title": "Tags"
+            }
+          },
+          {
+            "id": "a2ef7586ec7e1ac5",
+            "type": "leaf",
+            "state": {
+              "type": "all-properties",
+              "state": {
+                "sortOrder": "frequency",
+                "showSearch": false,
+                "searchQuery": ""
+              },
+              "icon": "lucide-archive",
+              "title": "All properties"
+            }
+          },
+          {
+            "id": "399dae536e7eef5a",
+            "type": "leaf",
+            "state": {
+              "type": "outline",
+              "state": {
+                "file": "2-architecture/decisions/ADR-006-progressive-loading-and-readiness-policy.md",
+                "followCursor": false,
+                "showSearch": false,
+                "searchQuery": ""
+              },
+              "icon": "lucide-list",
+              "title": "Outline of ADR-006-progressive-loading-and-readiness-policy"
+            }
+          }
+        ]
+      }
+    ],
+    "direction": "horizontal",
+    "width": 300,
+    "collapsed": true
+  },
+  "left-ribbon": {
+    "hiddenItems": {
+      "switcher:Open quick switcher": false,
+      "graph:Open graph view": false,
+      "canvas:Create new canvas": false,
+      "daily-notes:Open today's daily note": false,
+      "templates:Insert template": false,
+      "command-palette:Open command palette": false,
+      "bases:Create new base": false,
+      "obsidian-excalidraw-plugin:New drawing": false
+    }
+  },
+  "active": "7f55f992ee3f65a7",
+  "lastOpenFiles": [
+    "2-architecture/decisions/ADR-005-draft-recovery-and-crash-safety.md",
+    "2-architecture/decisions/ADR-001-runtime-services-and-initialization-flow.md",
+    "2-architecture/decisions/ADR-002-vault-metadata-conflict-handling-and-event-semantics.md",
+    "2-architecture/decisions/ADR-003-domain-ownership-and-backend-module-boundaries.md",
+    "4-algorithms/open-edit-save-sequence.excalidraw",
+    "2-architecture/decisions/ADR-006-progressive-loading-and-readiness-policy.md",
+    "4-algorithms/README.md",
+    "2-architecture/er-diagram.excalidraw",
+    "2-architecture/component-diagram.excalidraw",
+    "2-architecture/class-diagram.excalidraw",
+    "1-overview/use-case-diagram.excalidraw",
+    "1-overview/activity-diagram.excalidraw",
+    "2-architecture/decisions/ADR-004-session-durability-and-progressive-hydration.md",
+    "TASKS.md",
+    "4-algorithms/rename-refactor-sequence.excalidraw",
+    "TODO.md",
+    "4-algorithms/state-machine-diagram.excalidraw",
+    "1-overview/README.md",
+    "4-algorithms/sequence-diagram.excalidraw",
+    "2-architecture/decisions/README.md",
+    "2-architecture/decisions",
+    "6-deployment/README.md",
+    "2-architecture/README.md",
+    "README.md",
+    "GOAL.md"
+  ]
+}

@@ -1,0 +1,28 @@
+# Basalt Docs
+
+## Table of Contents
+
+- [Goal](./GOAL.md)
+- [TODO](./TODO.md)
+- [1-overview](./1-overview/README.md)
+  - [Use Case Diagram](./1-overview/use-case-diagram.excalidraw)
+  - [Activity Diagram](./1-overview/activity-diagram.excalidraw)
+- [2-architecture](./2-architecture/README.md)
+  - [Class Diagram](./2-architecture/class-diagram.excalidraw)
+  - [Component Diagram](./2-architecture/component-diagram.excalidraw)
+  - [Entity-Relationship Diagram](./2-architecture/er-diagram.excalidraw)
+  - [Decisions](./2-architecture/decisions/README.md)
+  - [ADR-001 Runtime Services and Initialization Flow](./2-architecture/decisions/ADR-001-runtime-services-and-initialization-flow.md)
+  - [ADR-002 Vault Metadata, Conflict Handling, and Event Semantics](./2-architecture/decisions/ADR-002-vault-metadata-conflict-handling-and-event-semantics.md)
+  - [ADR-003 Domain Ownership and Backend Module Boundaries](./2-architecture/decisions/ADR-003-domain-ownership-and-backend-module-boundaries.md)
+  - [ADR-004 Session Durability and Progressive Hydration](./2-architecture/decisions/ADR-004-session-durability-and-progressive-hydration.md)
+  - [ADR-005 Draft Recovery and Crash Safety](./2-architecture/decisions/ADR-005-draft-recovery-and-crash-safety.md)
+  - [ADR-006 Progressive Loading and Readiness Policy](./2-architecture/decisions/ADR-006-progressive-loading-and-readiness-policy.md)
+- [4-algorithms](./4-algorithms/README.md)
+  - [Startup Sequence Diagram](./4-algorithms/sequence-diagram.excalidraw)
+  - [Open, Edit, Save, and Journal Sequence Diagram](./4-algorithms/open-edit-save-sequence.excalidraw)
+  - [Rename Note with Backlink Refactor Sequence Diagram](./4-algorithms/rename-refactor-sequence.excalidraw)
+  - [State Machine Diagram](./4-algorithms/state-machine-diagram.excalidraw)
+- [6-deployment](./6-deployment/README.md)
+  - [Deployment Diagram](./6-deployment/deployment-diagram.excalidraw)
+- [Tasks](./TASKS.md)

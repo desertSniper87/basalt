@@ -1,0 +1,529 @@
+# TASK.md — Obsidian Companion Editor
+
+## Confirmed Facts
+- Personal markdown editor that reads/writes directly to an existing Obsidian vault on disk
+- Desktop app built with Tauri
+- React + TypeScript frontend
+- WYSIWYG editor (Milkdown or TipTap as base)
+- Tree panel mirrors folder structure on disk (folder = parent, subfolder = child)
+- Frontmatter fields: `parent`, `sibling`, `alias` — auto-synced with folder structure
+- Moving/renaming a note auto-updates all backlinks and frontmatter across the vault (P1)
+- Dataview-style live query execution is P2
+- Single user, no auth required
+
+## Assumptions Made
+- Tauri (not Electron) for the desktop shell
+- Milkdown or TipTap chosen as WYSIWYG base (to be finalized during implementation)
+- Frontmatter is auto-generated and kept in sync on create/move/rename — not manually maintained
+- Tree panel supports: create, rename, move, delete on notes and folders
+- `alias` is set manually by the user at note creation time
+- No cloud sync or multi-device support
+- Dataview blocks render as a styled read-only placeholder in v1
+- No theming system in v1 — single clean default UI
+
+---
+
+## Phase 1: Foundation
+
+### Project Scaffold
+
+- [ ] **Scaffold Tauri + React + TypeScript project**
+  Area: infra
+  Priority: P0
+  Effort: S
+  Blocks: everything
+
+- [ ] **Configure Tauri file system permissions for vault read/write**
+  Description: Allow Tauri to open, read, write, and watch only the user-selected vault root and its descendants rather than granting broad file-system access
+  Area: infra
+  Priority: P0
+  Effort: S
+  Blocks: File System Layer
+
+- [ ] **Build vault root selector on first launch**
+  Description: Prompt user to pick their Obsidian vault folder; persist the path in Tauri store
+  Area: frontend
+  Priority: P0
+  Effort: S
+
+---
+
+## Phase 2: File System and Repository Layer
+
+### Vault I/O
+
+- [ ] **Build persistent local metadata store**
+  Description: Store vault snapshot data including file paths, mtimes, content hashes, last-indexed timestamps, and graph/index metadata for reconciliation and search
+  Area: backend
+  Priority: P0
+  Effort: M
+  Blocks: Startup Sync Service, Search Index Service, Link Resolution Service
+
+- [ ] **Build VaultRepository**
+  Description: Provide scoped raw file and folder access for reads, writes, moves, deletes, and vault traversal without embedding parsing or graph logic
+  Area: backend
+  Priority: P0
+  Effort: M
+  Blocks: Document Parser, Refactor Service, Startup Sync Service
+
+- [ ] **Build Rust/Tauri command: list directory tree**
+  Description: Recursively list folders and `.md` files from vault root; return as a JSON tree
+  Area: backend
+  Priority: P0
+  Effort: M
+  Blocks: Tree Panel
+
+- [ ] **Build Rust/Tauri command: get initial state**
+  Description: Return the initial tree, active note metadata, and startup sync summary in one payload so the frontend store can hydrate in a single call
+  Area: backend
+  Priority: P0
+  Effort: M
+  Blocks: App Shell, Tree Panel, Editor
+
+- [ ] **Build Rust/Tauri command: read note file**
+  Description: Read raw markdown content of a given file path
+  Area: backend
+  Priority: P0
+  Effort: S
+  Blocks: Editor
+
+- [ ] **Build Rust/Tauri command: write note file**
+  Description: Write updated markdown content back to disk atomically
+  Area: backend
+  Priority: P0
+  Effort: S
+  Blocks: Editor
+
+- [ ] **Build Rust/Tauri command: create note**
+  Description: Create a new `.md` file at a given path with auto-generated frontmatter
+  Area: backend
+  Priority: P0
+  Effort: S
+  Blocks: Auto-Frontmatter Sync
+
+- [ ] **Build Rust/Tauri command: create folder**
+  Area: backend
+  Priority: P0
+  Effort: S
+
+- [ ] **Build Rust/Tauri command: rename file or folder**
+  Area: backend
+  Priority: P0
+  Effort: S
+  Blocks: Backlink Refactoring Engine
+
+- [ ] **Build Rust/Tauri command: move file or folder**
+  Area: backend
+  Priority: P0
+  Effort: M
+  Blocks: Backlink Refactoring Engine
+
+- [ ] **Build Rust/Tauri command: delete file or folder**
+  Area: backend
+  Priority: P1
+  Effort: S
+
+- [ ] **Set up file system watcher for external vault changes**
+  Description: Watch vault root for changes made outside the app (e.g. Obsidian itself), debounce and batch rapid events, and publish file-system updates through the event bridge
+  Area: backend
+  Priority: P1
+  Effort: M
+
+- [ ] **Build startup sync service**
+  Description: On launch, compare on-disk mtimes and content hashes against the metadata store to classify files as reindex-only, unchanged, or conflicting
+  Area: backend
+  Priority: P1
+  Effort: M
+  Blocks: Get Initial State, Vault-wide Note Index
+
+- [ ] **Build progressive loading coordinator**
+  Description: Make startup hydration interactive by loading shell state, active note data, and visible tree regions first, then continuing graph/search rebuild work in background jobs
+  Area: backend
+  Priority: P1
+  Effort: M
+  Blocks: Get Initial State, Search Service, Metadata Graph Service
+
+---
+
+## Phase 2.5: Parsing and Domain Extraction
+
+### Document Understanding
+
+- [ ] **Build DocumentParser**
+  Description: Parse markdown, frontmatter, wikilinks, headings, block references, embeds, attachment references, Obsidian comments, and Dataview blocks into normalized structural facts while preserving v1-compatible syntax regions
+  Area: backend
+  Priority: P0
+  Effort: M
+  Blocks: Metadata Graph Service, Search Service, Refactor Service
+
+- [ ] **Build SessionJournalService**
+  Description: Mirror unsaved editor buffers into a crash-safe drafts table or sidecar storage so unsaved work survives renderer crashes and forced closes
+  Area: backend
+  Priority: P0
+  Effort: M
+  Blocks: Open Document Session, Sync Conflict Service
+
+- [ ] **Build draft recovery flow on launch**
+  Description: Detect recoverable drafts, show a recovery diff/review experience, and let the user restore or discard crash-recovered work explicitly
+  Area: frontend
+  Priority: P1
+  Effort: M
+  Blocks: Session Journal Service, Open Document Session, Conflict Review Panel
+
+---
+
+## Phase 3: Tree Panel
+
+### Navigation
+
+- [ ] **Build collapsible file tree component**
+  Description: Renders folder/note hierarchy from the directory tree; supports expand/collapse
+  Area: frontend
+  Priority: P0
+  Effort: M
+  Blocks: all navigation
+
+- [ ] **Highlight active note in tree**
+  Area: frontend
+  Priority: P0
+  Effort: S
+
+- [ ] **Add context menu to tree nodes**
+  Description: Right-click any tree node to open a context menu with: Add Child Note, Add Child Folder, Rename, Move, Delete
+  Area: frontend
+  Priority: P1
+  Effort: M
+
+- [ ] **Support drag-and-drop reordering/moving in tree**
+  Area: frontend
+  Priority: P1
+  Effort: L
+
+- [ ] **Add inline rename on double-click in tree**
+  Area: frontend
+  Priority: P1
+  Effort: S
+
+---
+
+## Phase 4: Frontmatter Auto-Sync
+
+### Note Metadata
+
+- [ ] **Auto-generate frontmatter on note creation**
+  Description: When a note is created at `/protocol/transmission-control.md`, write `parent: "[[protocol]]"` and `alias: ""` into frontmatter
+  Area: backend
+  Priority: P0
+  Effort: M
+  Blocks: Backlink Refactoring Engine
+
+- [ ] **Parse and update `parent` frontmatter on note move**
+  Description: When a note is moved to a new folder, recompute and rewrite its `parent` field
+  Area: backend
+  Priority: P1
+  Effort: M
+
+- [ ] **Support `sibling` frontmatter field**
+  Description: Allow user to manually set `sibling: UDP` in frontmatter; render sibling link in editor UI
+  Area: backend
+  Priority: P1
+  Effort: S
+
+- [ ] **Build FrontmatterMutationService**
+  Description: Apply schema-aware frontmatter updates for create, move, rename, and sibling/alias edits without mixing this behavior into raw file access
+  Area: backend
+  Priority: P1
+  Effort: M
+  Blocks: Refactor Service
+
+- [ ] **Support `alias` frontmatter field at creation time**
+  Description: Prompt user for an optional alias (e.g. "TCP") when creating a note
+  Area: frontend
+  Priority: P1
+  Effort: S
+
+---
+
+## Phase 5: Metadata Graph and Refactors
+
+### Rename & Move Consistency
+
+- [ ] **Build MetadataGraphService**
+  Description: Own canonical note identity, canonical path identity, alias lookup, heading/block resolution, and backlink graph derived from parsed documents
+  Area: backend
+  Priority: P1
+  Effort: L
+  Blocks: Link Resolution Service, Refactor Service, Search Service
+
+- [ ] **Build RefactorService**
+  Description: Coordinate rename, move, delete, backlink rewrite, frontmatter mutation, graph refresh, search refresh, and domain-event emission as first-class workflows
+  Area: backend
+  Priority: P1
+  Effort: L
+  Blocks: Rename/Move Commands, Conflict Handling, Task Queue
+
+- [ ] **Add dry-run refactor preview mode**
+  Description: Compute and present the affected notes/files list before multi-file rename or refactor workflows commit any disk writes
+  Area: backend
+  Priority: P1
+  Effort: M
+  Blocks: Refactor Service, Conflict Review Panel
+
+- [ ] **Update all `[[wikilink]]` references on note rename**
+  Description: When a note is renamed, scan all vault files and rewrite matching `[[old-name]]` → `[[new-name]]`
+  Area: backend
+  Priority: P1
+  Effort: L
+
+- [ ] **Update all frontmatter `parent`/`sibling` references on rename or move**
+  Description: When a note is renamed or moved, update any other note's frontmatter that references it
+  Area: backend
+  Priority: P1
+  Effort: M
+
+- [ ] **Show confirmation dialog before rename/move listing affected files**
+  Description: Warn user: "This will update 4 notes. Proceed?"
+  Area: frontend
+  Priority: P1
+  Effort: S
+
+- [ ] **Build Rust task queue for long-running vault jobs**
+  Description: Route bulk rename, move, reindex, and backlink rewrite work through a queue with interactive vs background priority, cancellation checkpoints, and structured error reporting
+  Area: backend
+  Priority: P1
+  Effort: L
+  Blocks: Bulk Refactors
+
+---
+
+## Phase 5.5: Search and Link Resolution
+
+### Discovery
+
+- [ ] **Build SearchService**
+  Description: Maintain an incremental retrieval-focused full-text index for note titles and content, handling create, update, rename, delete, and frontmatter-only changes without owning structural resolution
+  Area: backend
+  Priority: P1
+  Effort: L
+  Blocks: Search UI
+
+- [ ] **Add batched write-through graph and search updates**
+  Description: Use immediate in-memory refresh with debounced persistence/batching so save and refactor workflows feel instant without thrashing the graph or retrieval index on large vaults
+  Area: backend
+  Priority: P1
+  Effort: M
+  Blocks: Search Service, Metadata Graph Service, Workflow Bridge
+
+- [ ] **Build Rust-side link resolution read model**
+  Description: Resolve `[[Note Name]]`, aliases, heading references, block references, embeds, and attachment links from MetadataGraphService-owned read models so the frontend does not implement structural resolution logic
+  Area: backend
+  Priority: P1
+  Effort: M
+  Blocks: Clickable Wikilinks, Backlink Refactoring Engine
+
+- [ ] **Build conflict detection and review flow**
+  Description: Detect unsaved-local-vs-external file conflicts during startup sync and runtime watching, then surface them in a review panel before any overwrite occurs
+  Area: backend
+  Priority: P1
+  Effort: M
+  Blocks: Startup Sync Service, Event Bridge
+
+- [ ] **Build unified event bridge contract**
+  Description: Publish typed domain events such as `NoteUpdated`, `NoteRenamed`, `LinksChanged`, `ConflictDetected`, `IndexRefreshCompleted`, and `JobCancelled` from Rust to the frontend with stable payload schemas
+  Area: backend
+  Priority: P1
+  Effort: M
+  Blocks: File Watcher, Task Queue, Get Initial State
+
+---
+
+## Phase 6: WYSIWYG Editor
+
+### Core Editor
+
+- [ ] **Integrate Milkdown or TipTap as WYSIWYG editor**
+  Description: Evaluate and integrate one; must support custom node extensions for Dataview blocks
+  Area: frontend
+  Priority: P0
+  Effort: L
+  Blocks: all editor features
+
+- [ ] **Wire editor to load note content from disk on selection**
+  Area: frontend
+  Priority: P0
+  Effort: S
+
+- [ ] **Build OpenDocumentSession model**
+  Description: Track current buffer, dirty state, last known disk hash, save status, and conflict state for the active note instead of treating the editor as implicitly synchronized with disk
+  Area: frontend
+  Priority: P0
+  Effort: M
+  Blocks: Conflict Detection and Review Flow, Auto-Save
+
+- [ ] **Wire editor to auto-save on change (debounced)**
+  Description: Save to disk ~500ms after last keystroke; no manual save button needed
+  Area: frontend
+  Priority: P0
+  Effort: S
+
+- [ ] **Journal unsaved buffer changes during editing**
+  Description: Stream meaningful editor buffer checkpoints to SessionJournalService so crash recovery and conflict detection can compare unsaved state against disk revisions
+  Area: frontend
+  Priority: P0
+  Effort: M
+  Blocks: Session Journal Service, Open Document Session
+
+- [ ] **Hydrate frontend store from get initial state**
+  Description: Initialize tree state, active note metadata, startup sync warnings, and search readiness from one backend payload instead of several independent command calls
+  Area: frontend
+  Priority: P0
+  Effort: M
+  Blocks: Get Initial State
+
+- [ ] **Support progressive hydration in frontend state**
+  Description: Accept partial startup payloads and background refresh events so the UI becomes interactive before the whole vault finishes rebuilding
+  Area: frontend
+  Priority: P1
+  Effort: M
+  Blocks: Progressive Loading Coordinator, Get Initial State
+
+- [ ] **Add readiness-aware Suspense boundaries**
+  Description: Use readiness-tiered loading boundaries for EditorView, TreePanel, and Search UI so active work surfaces first while the rest of the vault loads in the background
+  Area: frontend
+  Priority: P1
+  Effort: M
+  Blocks: Progressive Hydration in Frontend State
+
+- [ ] **Render `[[wikilink]]` as clickable links in editor**
+  Description: Clicking a wikilink opens that note in the editor
+  Area: frontend
+  Priority: P1
+  Effort: M
+
+- [ ] **Render frontmatter block in editor**
+  Description: Show frontmatter as a collapsible, editable key-value UI at the top of each note (not raw YAML)
+  Area: frontend
+  Priority: P1
+  Effort: M
+
+- [ ] **Render Dataview code blocks as styled read-only placeholder**
+  Description: Show a pill/badge like "⚡ Dataview Query — live rendering coming soon" instead of raw code
+  Area: frontend
+  Priority: P1
+  Effort: S
+
+---
+
+## Phase 7: App Shell & UX
+
+### Layout & Polish
+
+- [ ] **Design app shell layout**
+  Description: Left sidebar (tree), main editor area, optional right panel for metadata/siblings
+  Area: design
+  Priority: P0
+  Effort: S
+  Blocks: Tree Panel, Editor
+
+- [ ] **Design conflict review panel**
+  Description: Provide clear UI for stale/conflicting notes, including which source changed, what action is blocked, and how the user can review before proceeding
+  Area: design
+  Priority: P1
+  Effort: S
+  Blocks: Conflict Detection and Review Flow
+
+- [ ] **Show recovery and indexing status indicators**
+  Description: Surface states such as recovered draft available, all changes saved, index catching up, and external change detected so users understand system state during background work
+  Area: frontend
+  Priority: P1
+  Effort: S
+  Blocks: Draft Recovery Flow on Launch, Progressive Hydration in Frontend State
+
+- [ ] **Design refactor preview panel**
+  Description: Show the dry-run impact of rename or bulk refactor operations before disk writes, including touched notes, rewritten links, and blocked conflicts
+  Area: design
+  Priority: P1
+  Effort: S
+  Blocks: Dry-Run Refactor Preview Mode
+
+- [ ] **Virtualize tree and search result rendering**
+  Description: Use windowing/virtualization for large tree and search result lists so WebView DOM size does not become the performance bottleneck for large vaults
+  Area: frontend
+  Priority: P1
+  Effort: M
+  Blocks: Tree Panel, Search UI
+
+- [ ] **Add structured logging and debug diagnostics**
+  Description: Capture service timings, watcher batches, queue activity, and index stats to debug search, sync, and refactor performance problems
+  Area: backend
+  Priority: P1
+  Effort: M
+  Blocks: Startup Sync Service, Search Index Service, Task Queue
+
+- [ ] **Move indexing and rebuild work onto worker threads**
+  Description: Run large-vault graph/search rebuilds on background tasks so indexing and consistency checks do not block the Tauri UI thread
+  Area: backend
+  Priority: P1
+  Effort: M
+  Blocks: Progressive Loading Coordinator, Search Service, Metadata Graph Service
+
+- [ ] **Add quick-open path that bypasses full tree readiness**
+  Description: Provide fuzzy note lookup that can operate before the full tree is rendered so large-vault startup does not block fast navigation
+  Area: frontend
+  Priority: P1
+  Effort: M
+  Blocks: Progressive Loading Coordinator, Search UI
+
+- [ ] **Define coarse-grained workflow commands in the Tauri bridge**
+  Description: Expose backend workflows such as startup hydration, open note, save note with downstream refresh, and rename note with coordinated refactor rather than requiring the frontend to orchestrate many low-level RPC calls
+  Area: backend
+  Priority: P1
+  Effort: M
+  Blocks: Refactor Service, Open Document Session, Get Initial State
+
+- [ ] **Add keyboard shortcut: new note (Cmd/Ctrl+N)**
+  Area: frontend
+  Priority: P1
+  Effort: S
+
+- [ ] **Add keyboard shortcut: quick open note (Cmd/Ctrl+P)**
+  Description: Fuzzy search across all note titles in vault
+  Area: frontend
+  Priority: P1
+  Effort: M
+
+- [ ] **Show sibling notes as navigation chips near note title**
+  Description: If `sibling: UDP` is in frontmatter, render a clickable "↔ UDP" chip at the top of the note
+  Area: frontend
+  Priority: P1
+  Effort: S
+
+- [ ] **Show breadcrumb trail reflecting folder path**
+  Description: e.g. `protocol › transmission control › window size`
+  Area: frontend
+  Priority: P1
+  Effort: S
+
+---
+
+## Phase 8: P2 — Live Dataview Queries
+
+### Query Engine
+
+- [ ] **Build note metadata index with frontmatter fields**
+  Description: Extend the in-memory index to store parsed frontmatter per note for querying
+  Area: backend
+  Priority: P2
+  Effort: L
+
+- [ ] **Implement `LIST FROM [[]] WHERE parent = this.file.link` query**
+  Description: Execute child-listing query and render results as a live linked list in the editor
+  Area: frontend
+  Priority: P2
+  Effort: L
+
+- [ ] **Support additional Dataview query patterns incrementally**
+  Description: Expand supported syntax based on usage; treat as ongoing iteration
+  Area: backend
+  Priority: P2
+  Effort: L
