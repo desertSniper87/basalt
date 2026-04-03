@@ -35,6 +35,7 @@ struct NoteDocument {
   path: String,
   title: String,
   content: String,
+  disk_hash: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -42,6 +43,7 @@ struct NoteDocument {
 struct WriteNotePayload {
   note_path: String,
   content: String,
+  expected_hash: String,
 }
 
 fn ensure_vault_root(vault_root: &str) -> Result<PathBuf, String> {
@@ -108,6 +110,10 @@ fn note_title_from_path(path: &Path) -> String {
     .and_then(|stem| stem.to_str())
     .map(|stem| stem.to_string())
     .unwrap_or_else(|| "Untitled note".into())
+}
+
+fn content_hash(content: &str) -> String {
+  blake3::hash(content.as_bytes()).to_hex().to_string()
 }
 
 fn collect_tree(root: &Path, current_dir: &Path) -> Result<Vec<TreeNode>, String> {
@@ -194,11 +200,13 @@ fn read_note(vault_root: String, note_path: String) -> Result<NoteDocument, Stri
 
   let content = fs::read_to_string(&resolved).map_err(|error| error.to_string())?;
   let title = note_title_from_path(&resolved);
+  let disk_hash = content_hash(&content);
 
   Ok(NoteDocument {
     path: relative_vault_path(&root, &resolved)?,
     title,
     content,
+    disk_hash,
   })
 }
 
@@ -212,6 +220,16 @@ fn write_note(
 
   if !is_markdown_file(&resolved) {
     return Err("Only markdown notes can be saved.".into());
+  }
+
+  let current_content = fs::read_to_string(&resolved).map_err(|error| error.to_string())?;
+  let current_hash = content_hash(&current_content);
+
+  if current_hash != payload.expected_hash {
+    return Err(
+      "Conflict detected: the note changed on disk since it was last loaded."
+        .into(),
+    );
   }
 
   let parent = resolved
@@ -235,11 +253,13 @@ fn write_note(
   }
 
   fs::rename(&temp_path, &resolved).map_err(|error| error.to_string())?;
+  let saved_hash = content_hash(&payload.content);
 
   Ok(NoteDocument {
     path: relative_vault_path(&root, &resolved)?,
     title: note_title_from_path(&resolved),
     content: payload.content,
+    disk_hash: saved_hash,
   })
 }
 

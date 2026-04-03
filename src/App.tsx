@@ -26,9 +26,10 @@ type NoteDocument = {
   path: string
   title: string
   content: string
+  diskHash: string
 }
 
-type SaveState = 'idle' | 'dirty' | 'saving' | 'saved' | 'error'
+type SaveState = 'idle' | 'dirty' | 'saving' | 'saved' | 'error' | 'conflict'
 
 async function readVaultRoot(): Promise<string | null> {
   try {
@@ -70,12 +71,14 @@ async function saveNoteDocument(
   vaultRoot: string,
   notePath: string,
   content: string,
+  expectedHash: string,
 ): Promise<NoteDocument> {
   return invoke<NoteDocument>('write_note', {
     vaultRoot,
     payload: {
       notePath,
       content,
+      expectedHash,
     },
   })
 }
@@ -310,17 +313,24 @@ function App() {
             vaultRoot,
             activeNote.path,
             draftContent,
+            activeNote.diskHash,
           )
           setActiveNote(savedDocument)
           setDraftContent(savedDocument.content)
           setSaveState('saved')
         } catch (cause) {
-          setSaveState('error')
-          setError(
+          const message =
             cause instanceof Error
               ? cause.message
-              : 'Unable to save the current note.',
-          )
+              : 'Unable to save the current note.'
+
+          if (message.includes('Conflict detected')) {
+            setSaveState('conflict')
+          } else {
+            setSaveState('error')
+          }
+
+          setError(message)
         }
       })()
     }, 500)
@@ -340,6 +350,8 @@ function App() {
         ? 'Saving…'
         : saveState === 'saved'
           ? 'All changes saved'
+          : saveState === 'conflict'
+            ? 'Conflict detected'
           : saveState === 'error'
             ? 'Save failed'
             : 'Ready'
