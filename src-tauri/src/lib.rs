@@ -1,3 +1,4 @@
+use rusqlite::{params, Connection};
 use serde::Serialize;
 use std::{
   fs,
@@ -122,6 +123,10 @@ struct FrontmatterMutationService<'a> {
   root: &'a Path,
 }
 
+struct MetadataStore<'a> {
+  app: &'a tauri::AppHandle,
+}
+
 impl<'a> FrontmatterMutationService<'a> {
   fn new(root: &'a Path) -> Self {
     Self { root }
@@ -174,6 +179,239 @@ impl<'a> FrontmatterMutationService<'a> {
       .unwrap_or("parent");
 
     Some(format!("[[{}]]", parent_name))
+  }
+}
+
+impl<'a> MetadataStore<'a> {
+  fn new(app: &'a tauri::AppHandle) -> Self {
+    Self { app }
+  }
+
+  fn db_path(&self) -> Result<PathBuf, String> {
+    let app_data_dir = self
+      .app
+      .path()
+      .app_data_dir()
+      .map_err(|error| error.to_string())?;
+    fs::create_dir_all(&app_data_dir).map_err(|error| error.to_string())?;
+    Ok(app_data_dir.join("metadata-store.sqlite3"))
+  }
+
+  fn connection(&self) -> Result<Connection, String> {
+    let db_path = self.db_path()?;
+    let connection = Connection::open(db_path).map_err(|error| error.to_string())?;
+    self.initialize(&connection)?;
+    Ok(connection)
+  }
+
+  fn initialize(&self, connection: &Connection) -> Result<(), String> {
+    connection
+      .execute_batch(
+        "
+        CREATE TABLE IF NOT EXISTS vault_entries (
+          vault_root TEXT NOT NULL,
+          relative_path TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          mtime_ms INTEGER,
+          content_hash TEXT,
+          last_indexed_ms INTEGER NOT NULL,
+          graph_revision INTEGER NOT NULL DEFAULT 0,
+          search_revision INTEGER NOT NULL DEFAULT 0,
+          PRIMARY KEY (vault_root, relative_path)
+        );
+        ",
+      )
+      .map_err(|error| error.to_string())
+  }
+
+  fn current_time_ms() -> Result<i64, String> {
+    Ok(
+      SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_millis() as i64,
+    )
+  }
+
+  fn file_mtime_ms(path: &Path) -> Result<i64, String> {
+    let modified = fs::metadata(path)
+      .map_err(|error| error.to_string())?
+      .modified()
+      .map_err(|error| error.to_string())?;
+    Ok(
+      modified
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_millis() as i64,
+    )
+  }
+
+  fn upsert_directory(
+    &self,
+    vault_root: &Path,
+    relative_path: &str,
+  ) -> Result<(), String> {
+    let connection = self.connection()?;
+    let last_indexed_ms = Self::current_time_ms()?;
+    connection
+      .execute(
+        "
+        INSERT INTO vault_entries (
+          vault_root, relative_path, kind, mtime_ms, content_hash, last_indexed_ms
+        ) VALUES (?1, ?2, 'directory', NULL, NULL, ?3)
+        ON CONFLICT(vault_root, relative_path) DO UPDATE SET
+          kind = excluded.kind,
+          mtime_ms = excluded.mtime_ms,
+          content_hash = excluded.content_hash,
+          last_indexed_ms = excluded.last_indexed_ms
+        ",
+        params![vault_root.to_string_lossy().to_string(), relative_path, last_indexed_ms],
+      )
+      .map_err(|error| error.to_string())?;
+    Ok(())
+  }
+
+  fn upsert_note(&self, vault_root: &Path, note_path: &Path) -> Result<(), String> {
+    let connection = self.connection()?;
+    let relative_path = relative_vault_path(vault_root, note_path)?;
+    let content = fs::read_to_string(note_path).map_err(|error| error.to_string())?;
+    let content_hash = content_hash(&content);
+    let mtime_ms = Self::file_mtime_ms(note_path)?;
+    let last_indexed_ms = Self::current_time_ms()?;
+
+    connection
+      .execute(
+        "
+        INSERT INTO vault_entries (
+          vault_root, relative_path, kind, mtime_ms, content_hash, last_indexed_ms
+        ) VALUES (?1, ?2, 'note', ?3, ?4, ?5)
+        ON CONFLICT(vault_root, relative_path) DO UPDATE SET
+          kind = excluded.kind,
+          mtime_ms = excluded.mtime_ms,
+          content_hash = excluded.content_hash,
+          last_indexed_ms = excluded.last_indexed_ms
+        ",
+        params![
+          vault_root.to_string_lossy().to_string(),
+          relative_path,
+          mtime_ms,
+          content_hash,
+          last_indexed_ms
+        ],
+      )
+      .map_err(|error| error.to_string())?;
+    Ok(())
+  }
+
+  fn remove_entry(&self, vault_root: &Path, relative_path: &str) -> Result<(), String> {
+    let connection = self.connection()?;
+    connection
+      .execute(
+        "
+        DELETE FROM vault_entries
+        WHERE vault_root = ?1
+          AND (relative_path = ?2 OR relative_path LIKE ?3)
+        ",
+        params![
+          vault_root.to_string_lossy().to_string(),
+          relative_path,
+          format!("{}/%", relative_path.trim_end_matches('/'))
+        ],
+      )
+      .map_err(|error| error.to_string())?;
+    Ok(())
+  }
+
+  fn rename_entry(
+    &self,
+    vault_root: &Path,
+    old_relative_path: &str,
+    new_relative_path: &str,
+  ) -> Result<(), String> {
+    self.remove_entry(vault_root, old_relative_path)?;
+    let target_path = if new_relative_path == "/" {
+      vault_root.to_path_buf()
+    } else {
+      let mut path = vault_root.to_path_buf();
+      for segment in new_relative_path.trim_start_matches('/').split('/') {
+        if !segment.is_empty() {
+          path.push(segment);
+        }
+      }
+      path
+    };
+    self.sync_path(vault_root, &target_path)
+  }
+
+  fn sync_path(&self, vault_root: &Path, path: &Path) -> Result<(), String> {
+    let relative_path = relative_vault_path(vault_root, path)?;
+    if path.is_dir() {
+      self.upsert_directory(vault_root, &relative_path)?;
+      for entry in fs::read_dir(path).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        self.sync_path(vault_root, &entry.path())?;
+      }
+      return Ok(());
+    }
+
+    if path.is_file() && is_markdown_file(path) {
+      self.upsert_note(vault_root, path)?;
+    }
+
+    Ok(())
+  }
+
+  fn sync_vault_snapshot(&self, vault_root: &Path) -> Result<(), String> {
+    let connection = self.connection()?;
+    let mut seen_paths = Vec::new();
+
+    self.sync_path_collect(vault_root, vault_root, &mut seen_paths)?;
+
+    connection
+      .execute(
+        "DELETE FROM vault_entries WHERE vault_root = ?1",
+        params![vault_root.to_string_lossy().to_string()],
+      )
+      .map_err(|error| error.to_string())?;
+
+    for seen_path in seen_paths {
+      let path = if seen_path == "/" {
+        vault_root.to_path_buf()
+      } else {
+        let mut full_path = vault_root.to_path_buf();
+        for segment in seen_path.trim_start_matches('/').split('/') {
+          if !segment.is_empty() {
+            full_path.push(segment);
+          }
+        }
+        full_path
+      };
+      self.sync_path(vault_root, &path)?;
+    }
+
+    Ok(())
+  }
+
+  fn sync_path_collect(
+    &self,
+    vault_root: &Path,
+    path: &Path,
+    seen_paths: &mut Vec<String>,
+  ) -> Result<(), String> {
+    let relative_path = relative_vault_path(vault_root, path)?;
+    seen_paths.push(relative_path);
+
+    if path.is_dir() {
+      for entry in fs::read_dir(path).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let entry_path = entry.path();
+        if entry_path.is_dir() || (entry_path.is_file() && is_markdown_file(&entry_path)) {
+          self.sync_path_collect(vault_root, &entry_path, seen_paths)?;
+        }
+      }
+    }
+
+    Ok(())
   }
 }
 
@@ -487,8 +725,12 @@ fn list_directory_tree(vault_root: String) -> Result<Vec<TreeNode>, String> {
 }
 
 #[tauri::command]
-fn get_initial_state(vault_root: String) -> Result<InitialState, String> {
+fn get_initial_state(
+  app: tauri::AppHandle,
+  vault_root: String,
+) -> Result<InitialState, String> {
   let root = ensure_vault_root(&vault_root)?;
+  MetadataStore::new(&app).sync_vault_snapshot(&root)?;
   let tree = collect_tree(&root, &root)?;
 
   Ok(InitialState {
@@ -521,6 +763,7 @@ fn read_note(vault_root: String, note_path: String) -> Result<NoteDocument, Stri
 
 #[tauri::command]
 fn write_note(
+  app: tauri::AppHandle,
   vault_root: String,
   payload: WriteNotePayload,
 ) -> Result<NoteDocument, String> {
@@ -543,6 +786,7 @@ fn write_note(
 
   write_atomic_file(&resolved, &payload.content)?;
   let saved_hash = content_hash(&payload.content);
+  MetadataStore::new(&app).upsert_note(&root, &resolved)?;
 
   Ok(NoteDocument {
     path: relative_vault_path(&root, &resolved)?,
@@ -554,6 +798,7 @@ fn write_note(
 
 #[tauri::command]
 fn create_note(
+  app: tauri::AppHandle,
   vault_root: String,
   payload: CreateEntryPayload,
 ) -> Result<CreatedPath, String> {
@@ -575,6 +820,7 @@ fn create_note(
   let alias = payload.alias.unwrap_or_default();
   fs::write(&note_path, frontmatter.create_note_content(&parent_dir, &alias))
     .map_err(|error| error.to_string())?;
+  MetadataStore::new(&app).upsert_note(&root, &note_path)?;
 
   Ok(CreatedPath {
     path: relative_vault_path(&root, &note_path)?,
@@ -694,6 +940,7 @@ fn list_recoverable_drafts(
 
 #[tauri::command]
 fn create_folder(
+  app: tauri::AppHandle,
   vault_root: String,
   payload: CreateEntryPayload,
 ) -> Result<CreatedPath, String> {
@@ -707,6 +954,7 @@ fn create_folder(
   }
 
   fs::create_dir(&folder_path).map_err(|error| error.to_string())?;
+  MetadataStore::new(&app).upsert_directory(&root, &relative_vault_path(&root, &folder_path)?)?;
 
   Ok(CreatedPath {
     path: relative_vault_path(&root, &folder_path)?,
@@ -715,6 +963,7 @@ fn create_folder(
 
 #[tauri::command]
 fn rename_entry(
+  app: tauri::AppHandle,
   vault_root: String,
   payload: RenameEntryPayload,
 ) -> Result<CreatedPath, String> {
@@ -738,15 +987,19 @@ fn rename_entry(
     return Err("A file or folder with that name already exists.".into());
   }
 
+  let old_relative_path = relative_vault_path(&root, &current_path)?;
   fs::rename(&current_path, &target_path).map_err(|error| error.to_string())?;
+  let new_relative_path = relative_vault_path(&root, &target_path)?;
+  MetadataStore::new(&app).rename_entry(&root, &old_relative_path, &new_relative_path)?;
 
   Ok(CreatedPath {
-    path: relative_vault_path(&root, &target_path)?,
+    path: new_relative_path,
   })
 }
 
 #[tauri::command]
 fn move_entry(
+  app: tauri::AppHandle,
   vault_root: String,
   payload: MoveEntryPayload,
 ) -> Result<CreatedPath, String> {
@@ -773,19 +1026,24 @@ fn move_entry(
     return Err("A file or folder already exists at the target location.".into());
   }
 
+  let old_relative_path = relative_vault_path(&root, &current_path)?;
   fs::rename(&current_path, &target_path).map_err(|error| error.to_string())?;
 
   if target_path.is_file() && is_markdown_file(&target_path) {
     frontmatter.rewrite_note_parent(&target_path, &target_parent)?;
   }
 
+  let new_relative_path = relative_vault_path(&root, &target_path)?;
+  MetadataStore::new(&app).rename_entry(&root, &old_relative_path, &new_relative_path)?;
+
   Ok(CreatedPath {
-    path: relative_vault_path(&root, &target_path)?,
+    path: new_relative_path,
   })
 }
 
 #[tauri::command]
 fn delete_entry(
+  app: tauri::AppHandle,
   vault_root: String,
   payload: DeleteEntryPayload,
 ) -> Result<DeletedPath, String> {
@@ -803,6 +1061,8 @@ fn delete_entry(
   } else {
     fs::remove_file(&current_path).map_err(|error| error.to_string())?;
   }
+
+  MetadataStore::new(&app).remove_entry(&root, &deleted_path)?;
 
   Ok(DeletedPath { deleted_path })
 }

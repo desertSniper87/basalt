@@ -52,8 +52,8 @@
 
 ### Vault I/O
 
-- [ ] **Build persistent local metadata store**
-  Description: Store vault snapshot data including file paths, mtimes, content hashes, last-indexed timestamps, and graph/index metadata for reconciliation and search
+- [x] **Build persistent local metadata store**
+  Description: A SQLite-backed metadata store now persists vault entry paths, mtimes, content hashes, last-indexed timestamps, and placeholder graph/search revision bookkeeping under the app data directory
   Area: backend
   Priority: P0
   Effort: M
