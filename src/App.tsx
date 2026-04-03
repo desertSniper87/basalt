@@ -39,6 +39,14 @@ type DeletedPath = {
 
 type SaveState = 'idle' | 'dirty' | 'saving' | 'saved' | 'error' | 'conflict'
 
+type OpenDocumentSession = {
+  note: NoteDocument | null
+  draftContent: string
+  saveState: SaveState
+  lastKnownDiskHash: string | null
+  conflictMessage: string | null
+}
+
 type ManagedFrontmatter = {
   parent: string
   sibling: string
@@ -52,6 +60,45 @@ type FrontmatterView = {
 }
 
 const managedFrontmatterKeys = ['parent', 'sibling', 'alias'] as const
+
+function createEmptySession(): OpenDocumentSession {
+  return {
+    note: null,
+    draftContent: '',
+    saveState: 'idle',
+    lastKnownDiskHash: null,
+    conflictMessage: null,
+  }
+}
+
+function createSessionFromDocument(document: NoteDocument): OpenDocumentSession {
+  return {
+    note: document,
+    draftContent: document.content,
+    saveState: 'idle',
+    lastKnownDiskHash: document.diskHash,
+    conflictMessage: null,
+  }
+}
+
+function updateSessionDraft(
+  current: OpenDocumentSession,
+  draftContent: string,
+): OpenDocumentSession {
+  if (!current.note) {
+    return current
+  }
+
+  return {
+    ...current,
+    draftContent,
+    saveState:
+      draftContent === current.note.content
+        ? 'idle'
+        : 'dirty',
+    conflictMessage: null,
+  }
+}
 
 function createEmptyFrontmatter(): ManagedFrontmatter {
   return {
@@ -195,6 +242,32 @@ async function saveNoteDocument(
       content,
       expectedHash,
     },
+  })
+}
+
+async function journalNoteDraft(
+  vaultRoot: string,
+  notePath: string,
+  content: string,
+  diskHash: string,
+): Promise<void> {
+  await invoke('journal_note_draft', {
+    vaultRoot,
+    payload: {
+      notePath,
+      content,
+      diskHash,
+    },
+  })
+}
+
+async function clearNoteDraft(
+  vaultRoot: string,
+  notePath: string,
+): Promise<void> {
+  await invoke('clear_note_draft', {
+    vaultRoot,
+    notePath,
   })
 }
 
@@ -462,10 +535,12 @@ function App() {
   const [workspaceLoading, setWorkspaceLoading] = useState(false)
   const [tree, setTree] = useState<TreeNode[]>([])
   const [activeNotePath, setActiveNotePath] = useState<string | null>(null)
-  const [activeNote, setActiveNote] = useState<NoteDocument | null>(null)
-  const [draftContent, setDraftContent] = useState('')
-  const [saveState, setSaveState] = useState<SaveState>('idle')
-  const noteView = activeNote ? splitManagedFrontmatter(draftContent) : null
+  const [openSession, setOpenSession] = useState<OpenDocumentSession>(
+    createEmptySession(),
+  )
+  const noteView = openSession.note
+    ? splitManagedFrontmatter(openSession.draftContent)
+    : null
   const siblingTargetPath =
     noteView?.fields.sibling.trim()
       ? findNotePathByTitle(tree, noteView.fields.sibling)
@@ -569,16 +644,12 @@ function App() {
       setActiveNotePath(nextActiveNotePath)
 
       if (!nextActiveNotePath) {
-        setActiveNote(null)
-        setDraftContent('')
-        setSaveState('idle')
+        setOpenSession(createEmptySession())
         return
       }
 
       const document = await loadNoteDocument(vaultRoot, nextActiveNotePath)
-      setActiveNote(document)
-      setDraftContent(document.content)
-      setSaveState('idle')
+      setOpenSession(createSessionFromDocument(document))
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -594,7 +665,7 @@ function App() {
     if (!vaultRoot) {
       setTree([])
       setActiveNotePath(null)
-      setActiveNote(null)
+      setOpenSession(createEmptySession())
       return
     }
 
@@ -613,9 +684,7 @@ function App() {
         setActiveNotePath(initialState.activeNotePath)
 
         if (!initialState.activeNotePath) {
-          setActiveNote(null)
-          setDraftContent('')
-          setSaveState('idle')
+          setOpenSession(createEmptySession())
           return
         }
 
@@ -625,9 +694,7 @@ function App() {
         )
 
         if (!cancelled) {
-          setActiveNote(document)
-          setDraftContent(document.content)
-          setSaveState('idle')
+          setOpenSession(createSessionFromDocument(document))
         }
       } catch (cause) {
         if (!cancelled) {
@@ -638,9 +705,10 @@ function App() {
           )
           setTree([])
           setActiveNotePath(null)
-          setActiveNote(null)
-          setDraftContent('')
-          setSaveState('error')
+          setOpenSession({
+            ...createEmptySession(),
+            saveState: 'error',
+          })
         }
       } finally {
         if (!cancelled) {
@@ -665,9 +733,7 @@ function App() {
 
     try {
       const document = await loadNoteDocument(vaultRoot, notePath)
-      setActiveNote(document)
-      setDraftContent(document.content)
-      setSaveState('idle')
+      setOpenSession(createSessionFromDocument(document))
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -813,30 +879,55 @@ function App() {
   }
 
   useEffect(() => {
-    if (!activeNote || !vaultRoot) {
+    if (!openSession.note || !vaultRoot) {
       return
     }
 
-    if (draftContent === activeNote.content) {
+    const sessionNote = openSession.note
+    const expectedHash =
+      openSession.lastKnownDiskHash ?? sessionNote.diskHash
+
+    if (openSession.draftContent === sessionNote.content) {
       return
     }
 
-    setSaveState((current) => (current === 'saving' ? current : 'dirty'))
+    if (
+      openSession.saveState === 'saving' ||
+      openSession.saveState === 'conflict'
+    ) {
+      return
+    }
+
+    setOpenSession((current) => ({
+      ...current,
+      saveState: current.saveState === 'saving' ? current.saveState : 'dirty',
+    }))
 
     const timeoutId = window.setTimeout(() => {
-      setSaveState('saving')
+      setOpenSession((current) => ({
+        ...current,
+        saveState: 'saving',
+        conflictMessage: null,
+      }))
 
       void (async () => {
         try {
           const savedDocument = await saveNoteDocument(
             vaultRoot,
-            activeNote.path,
-            draftContent,
-            activeNote.diskHash,
+            sessionNote.path,
+            openSession.draftContent,
+            expectedHash,
           )
-          setActiveNote(savedDocument)
-          setDraftContent(savedDocument.content)
-          setSaveState('saved')
+          setOpenSession({
+            note: savedDocument,
+            draftContent: savedDocument.content,
+            saveState: 'saved',
+            lastKnownDiskHash: savedDocument.diskHash,
+            conflictMessage: null,
+          })
+          void clearNoteDraft(vaultRoot, savedDocument.path).catch(() => {
+            // Draft cleanup should not turn a successful save into a visible failure.
+          })
         } catch (cause) {
           const message =
             cause instanceof Error
@@ -844,9 +935,17 @@ function App() {
               : 'Unable to save the current note.'
 
           if (message.includes('Conflict detected')) {
-            setSaveState('conflict')
+            setOpenSession((current) => ({
+              ...current,
+              saveState: 'conflict',
+              conflictMessage: message,
+            }))
           } else {
-            setSaveState('error')
+            setOpenSession((current) => ({
+              ...current,
+              saveState: 'error',
+              conflictMessage: null,
+            }))
           }
 
           setError(message)
@@ -857,21 +956,54 @@ function App() {
     return () => {
       window.clearTimeout(timeoutId)
     }
-  }, [activeNote, draftContent, vaultRoot])
+  }, [openSession, vaultRoot])
+
+  useEffect(() => {
+    if (!openSession.note || !vaultRoot) {
+      return
+    }
+
+    const sessionNote = openSession.note
+    const expectedHash =
+      openSession.lastKnownDiskHash ?? sessionNote.diskHash
+
+    if (openSession.draftContent === sessionNote.content) {
+      return
+    }
+
+    const timeoutId = window.setTimeout(() => {
+      void journalNoteDraft(
+        vaultRoot,
+        sessionNote.path,
+        openSession.draftContent,
+        expectedHash,
+      ).catch((cause) => {
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : 'Unable to checkpoint the current draft.',
+        )
+      })
+    }, 900)
+
+    return () => {
+      window.clearTimeout(timeoutId)
+    }
+  }, [openSession, vaultRoot])
 
   const workspaceReady = Boolean(vaultRoot && tree.length > 0)
   const noteCount = flattenTree(tree.filter((node) => node.kind === 'directory')) +
     tree.filter((node) => node.kind === 'note').length
   const saveStateLabel =
-    saveState === 'dirty'
+    openSession.saveState === 'dirty'
       ? 'Unsaved changes'
-      : saveState === 'saving'
+      : openSession.saveState === 'saving'
         ? 'Saving…'
-        : saveState === 'saved'
+        : openSession.saveState === 'saved'
           ? 'All changes saved'
-          : saveState === 'conflict'
+          : openSession.saveState === 'conflict'
             ? 'Conflict detected'
-          : saveState === 'error'
+          : openSession.saveState === 'error'
             ? 'Save failed'
             : 'Ready'
 
@@ -978,13 +1110,16 @@ function App() {
         <section className="editor-panel">
           <div className="panel-heading">
             <p className="card-label">Editor shell</p>
-            <span>{activeNote ? saveStateLabel : 'No note open'}</span>
+            <span>{openSession.note ? saveStateLabel : 'No note open'}</span>
           </div>
 
-          {activeNote ? (
+          {openSession.note ? (
             <article className="note-surface">
-              <h2>{activeNote.title}</h2>
-              <p className="note-meta">{activeNote.path}</p>
+              <h2>{openSession.note.title}</h2>
+              <p className="note-meta">{openSession.note.path}</p>
+              {openSession.conflictMessage ? (
+                <p className="message error">{openSession.conflictMessage}</p>
+              ) : null}
               {noteView?.fields.sibling.trim() ? (
                 <div className="note-links">
                   <span className="note-links-label">Sibling</span>
@@ -1014,14 +1149,14 @@ function App() {
                           type="text"
                           value={noteView.fields[key]}
                           onChange={(event) => {
-                            setDraftContent(
-                              buildManagedDocument({
+                            setOpenSession((current) =>
+                              updateSessionDraft(current, buildManagedDocument({
                                 ...noteView,
                                 fields: {
                                   ...noteView.fields,
                                   [key]: event.target.value,
                                 },
-                              }),
+                              })),
                             )
                           }}
                         />
@@ -1032,14 +1167,14 @@ function App() {
               ) : null}
               <textarea
                 className="note-editor"
-                value={noteView?.body ?? draftContent}
+                value={noteView?.body ?? openSession.draftContent}
                 onChange={(event) => {
-                  setDraftContent(
-                    buildManagedDocument({
+                  setOpenSession((current) =>
+                    updateSessionDraft(current, buildManagedDocument({
                       fields: noteView?.fields ?? createEmptyFrontmatter(),
                       extraLines: noteView?.extraLines ?? [],
                       body: event.target.value,
-                    }),
+                    })),
                   )
                 }}
                 spellCheck={false}

@@ -158,8 +158,8 @@
   Effort: M
   Blocks: Metadata Graph Service, Search Service, Refactor Service
 
-- [ ] **Build SessionJournalService**
-  Description: Mirror unsaved editor buffers into a crash-safe drafts table or sidecar storage so unsaved work survives renderer crashes and forced closes
+- [x] **Build SessionJournalService**
+  Description: Unsaved note buffers are now checkpointed into backend sidecar draft files under the app data directory so later recovery flows have crash-safe state to inspect
   Area: backend
   Priority: P0
   Effort: M
@@ -231,8 +231,8 @@
   Priority: P1
   Effort: S
 
-- [ ] **Build FrontmatterMutationService**
-  Description: Apply schema-aware frontmatter updates for create, move, rename, and sibling/alias edits without mixing this behavior into raw file access
+- [x] **Build FrontmatterMutationService**
+  Description: Frontmatter creation and moved-note parent rewrites now flow through a dedicated backend mutation service; cross-note rename/refactor updates remain future work
   Area: backend
   Priority: P1
   Effort: M
@@ -355,8 +355,8 @@
   Priority: P0
   Effort: S
 
-- [ ] **Build OpenDocumentSession model**
-  Description: Track current buffer, dirty state, last known disk hash, save status, and conflict state for the active note instead of treating the editor as implicitly synchronized with disk
+- [x] **Build OpenDocumentSession model**
+  Description: The frontend editor now uses an explicit session model that owns the active note, current buffer, last known disk hash, save status, and conflict state
   Area: frontend
   Priority: P0
   Effort: M
@@ -368,8 +368,8 @@
   Priority: P0
   Effort: S
 
-- [ ] **Journal unsaved buffer changes during editing**
-  Description: Stream meaningful editor buffer checkpoints to SessionJournalService so crash recovery and conflict detection can compare unsaved state against disk revisions
+- [x] **Journal unsaved buffer changes during editing**
+  Description: The frontend now debounces active note buffer checkpoints into SessionJournalService while edits are unsaved and clears the checkpoint after a successful save
   Area: frontend
   Priority: P0
   Effort: M

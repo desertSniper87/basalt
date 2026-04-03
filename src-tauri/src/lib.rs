@@ -3,7 +3,9 @@ use std::{
   fs,
   io::Write,
   path::{Component, Path, PathBuf},
+  time::{SystemTime, UNIX_EPOCH},
 };
+use tauri::Manager;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -86,6 +88,83 @@ struct DeleteEntryPayload {
   path: String,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct JournalDraftPayload {
+  note_path: String,
+  content: String,
+  disk_hash: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct JournalDraftRecord {
+  vault_root: String,
+  note_path: String,
+  content: String,
+  disk_hash: String,
+  updated_at_ms: u128,
+}
+
+struct FrontmatterMutationService<'a> {
+  root: &'a Path,
+}
+
+impl<'a> FrontmatterMutationService<'a> {
+  fn new(root: &'a Path) -> Self {
+    Self { root }
+  }
+
+  fn create_note_content(&self, parent_dir: &Path, alias: &str) -> String {
+    let alias_line = format!("alias: {}", yaml_string(alias.trim()));
+
+    if parent_dir == self.root {
+      return format!("---\n{}\n---\n\n", alias_line);
+    }
+
+    let parent_name = parent_dir
+      .file_name()
+      .and_then(|name| name.to_str())
+      .unwrap_or("parent");
+
+    format!(
+      "---\nparent: {}\n{}\n---\n\n",
+      yaml_string(&format!("[[{}]]", parent_name)),
+      alias_line
+    )
+  }
+
+  fn rewrite_note_parent(&self, note_path: &Path, target_parent: &Path) -> Result<(), String> {
+    let content = fs::read_to_string(note_path).map_err(|error| error.to_string())?;
+    let (frontmatter, body) = split_frontmatter(&content);
+    let mut lines = frontmatter.unwrap_or_default();
+    let next_parent = self.desired_parent_value(target_parent);
+
+    upsert_frontmatter_field(&mut lines, "parent", next_parent.as_deref());
+
+    let next_content = if lines.is_empty() {
+      body
+    } else {
+      format!("---\n{}\n---\n{}", lines.join("\n"), body)
+    };
+
+    fs::write(note_path, next_content).map_err(|error| error.to_string())
+  }
+
+  fn desired_parent_value(&self, parent_dir: &Path) -> Option<String> {
+    if parent_dir == self.root {
+      return None;
+    }
+
+    let parent_name = parent_dir
+      .file_name()
+      .and_then(|name| name.to_str())
+      .unwrap_or("parent");
+
+    Some(format!("[[{}]]", parent_name))
+  }
+}
+
 fn ensure_vault_root(vault_root: &str) -> Result<PathBuf, String> {
   let root = PathBuf::from(vault_root);
   if !root.is_dir() {
@@ -121,6 +200,47 @@ fn relative_vault_path(root: &Path, path: &Path) -> Result<String, String> {
   } else {
     Ok(format!("/{}", parts.join("/")))
   }
+}
+
+fn app_journal_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+  let app_data_dir = app.path().app_data_dir().map_err(|error| error.to_string())?;
+  let journal_dir = app_data_dir.join("session-journal");
+  fs::create_dir_all(&journal_dir).map_err(|error| error.to_string())?;
+  Ok(journal_dir)
+}
+
+fn journal_file_path(
+  app: &tauri::AppHandle,
+  vault_root: &Path,
+  note_path: &str,
+) -> Result<PathBuf, String> {
+  let journal_dir = app_journal_dir(app)?;
+  let key = blake3::hash(format!("{}::{}", vault_root.display(), note_path).as_bytes())
+    .to_hex()
+    .to_string();
+  Ok(journal_dir.join(format!("{}.json", key)))
+}
+
+fn write_atomic_file(path: &Path, content: &str) -> Result<(), String> {
+  let parent = path
+    .parent()
+    .ok_or_else(|| "Unable to resolve the target parent directory.".to_string())?;
+  let temp_path = parent.join(format!(
+    ".{}.tmp",
+    path.file_name()
+      .and_then(|name| name.to_str())
+      .unwrap_or("temp-file")
+  ));
+
+  {
+    let mut temp_file = fs::File::create(&temp_path).map_err(|error| error.to_string())?;
+    temp_file
+      .write_all(content.as_bytes())
+      .map_err(|error| error.to_string())?;
+    temp_file.sync_all().map_err(|error| error.to_string())?;
+  }
+
+  fs::rename(&temp_path, path).map_err(|error| error.to_string())
 }
 
 fn resolve_note_path(root: &Path, note_path: &str) -> Result<PathBuf, String> {
@@ -238,38 +358,6 @@ fn yaml_string(value: &str) -> String {
   format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-fn build_note_frontmatter(parent_dir: &Path, root: &Path, alias: &str) -> String {
-  let alias_line = format!("alias: {}", yaml_string(alias.trim()));
-
-  if parent_dir == root {
-    return format!("---\n{}\n---\n\n", alias_line);
-  }
-
-  let parent_name = parent_dir
-    .file_name()
-    .and_then(|name| name.to_str())
-    .unwrap_or("parent");
-
-  format!(
-    "---\nparent: {}\n{}\n---\n\n",
-    yaml_string(&format!("[[{}]]", parent_name)),
-    alias_line
-  )
-}
-
-fn desired_parent_value(parent_dir: &Path, root: &Path) -> Option<String> {
-  if parent_dir == root {
-    return None;
-  }
-
-  let parent_name = parent_dir
-    .file_name()
-    .and_then(|name| name.to_str())
-    .unwrap_or("parent");
-
-  Some(format!("[[{}]]", parent_name))
-}
-
 fn split_frontmatter(content: &str) -> (Option<Vec<String>>, String) {
   if !content.starts_with("---\n") {
     return (None, content.to_string());
@@ -323,27 +411,6 @@ fn upsert_frontmatter_field(
     }
     (None, None) => {}
   }
-}
-
-fn rewrite_parent_frontmatter(
-  note_path: &Path,
-  target_parent: &Path,
-  root: &Path,
-) -> Result<(), String> {
-  let content = fs::read_to_string(note_path).map_err(|error| error.to_string())?;
-  let (frontmatter, body) = split_frontmatter(&content);
-  let mut lines = frontmatter.unwrap_or_default();
-  let next_parent = desired_parent_value(target_parent, root);
-
-  upsert_frontmatter_field(&mut lines, "parent", next_parent.as_deref());
-
-  let next_content = if lines.is_empty() {
-    body
-  } else {
-    format!("---\n{}\n---\n{}", lines.join("\n"), body)
-  };
-
-  fs::write(note_path, next_content).map_err(|error| error.to_string())
 }
 
 fn collect_tree(root: &Path, current_dir: &Path) -> Result<Vec<TreeNode>, String> {
@@ -462,27 +529,7 @@ fn write_note(
     );
   }
 
-  let parent = resolved
-    .parent()
-    .ok_or_else(|| "Unable to resolve the note parent directory.".to_string())?;
-
-  let temp_path = parent.join(format!(
-    ".{}.tmp",
-    resolved
-      .file_name()
-      .and_then(|name| name.to_str())
-      .unwrap_or("note")
-  ));
-
-  {
-    let mut temp_file = fs::File::create(&temp_path).map_err(|error| error.to_string())?;
-    temp_file
-      .write_all(payload.content.as_bytes())
-      .map_err(|error| error.to_string())?;
-    temp_file.sync_all().map_err(|error| error.to_string())?;
-  }
-
-  fs::rename(&temp_path, &resolved).map_err(|error| error.to_string())?;
+  write_atomic_file(&resolved, &payload.content)?;
   let saved_hash = content_hash(&payload.content);
 
   Ok(NoteDocument {
@@ -499,6 +546,7 @@ fn create_note(
   payload: CreateEntryPayload,
 ) -> Result<CreatedPath, String> {
   let root = ensure_vault_root(&vault_root)?;
+  let frontmatter = FrontmatterMutationService::new(&root);
   let parent_dir = resolve_directory_path(&root, &payload.parent_path)?;
   let entry_name = validate_entry_name(&payload.name)?;
   let file_name = if entry_name.to_ascii_lowercase().ends_with(".md") {
@@ -513,12 +561,58 @@ fn create_note(
   }
 
   let alias = payload.alias.unwrap_or_default();
-  let frontmatter = build_note_frontmatter(&parent_dir, &root, &alias);
-  fs::write(&note_path, frontmatter).map_err(|error| error.to_string())?;
+  fs::write(&note_path, frontmatter.create_note_content(&parent_dir, &alias))
+    .map_err(|error| error.to_string())?;
 
   Ok(CreatedPath {
     path: relative_vault_path(&root, &note_path)?,
   })
+}
+
+#[tauri::command]
+fn journal_note_draft(
+  app: tauri::AppHandle,
+  vault_root: String,
+  payload: JournalDraftPayload,
+) -> Result<(), String> {
+  let root = ensure_vault_root(&vault_root)?;
+  let resolved = resolve_note_path(&root, &payload.note_path)?;
+
+  if !is_markdown_file(&resolved) {
+    return Err("Only markdown notes can be journaled.".into());
+  }
+
+  let draft_path = journal_file_path(&app, &root, &payload.note_path)?;
+  let updated_at_ms = SystemTime::now()
+    .duration_since(UNIX_EPOCH)
+    .map_err(|error| error.to_string())?
+    .as_millis();
+
+  let record = JournalDraftRecord {
+    vault_root: root.to_string_lossy().to_string(),
+    note_path: payload.note_path,
+    content: payload.content,
+    disk_hash: payload.disk_hash,
+    updated_at_ms,
+  };
+  let serialized = serde_json::to_string_pretty(&record).map_err(|error| error.to_string())?;
+  write_atomic_file(&draft_path, &serialized)
+}
+
+#[tauri::command]
+fn clear_note_draft(
+  app: tauri::AppHandle,
+  vault_root: String,
+  note_path: String,
+) -> Result<(), String> {
+  let root = ensure_vault_root(&vault_root)?;
+  let draft_path = journal_file_path(&app, &root, &note_path)?;
+
+  if draft_path.exists() {
+    fs::remove_file(draft_path).map_err(|error| error.to_string())?;
+  }
+
+  Ok(())
 }
 
 #[tauri::command]
@@ -580,6 +674,7 @@ fn move_entry(
   payload: MoveEntryPayload,
 ) -> Result<CreatedPath, String> {
   let root = ensure_vault_root(&vault_root)?;
+  let frontmatter = FrontmatterMutationService::new(&root);
   let current_path = resolve_existing_path(&root, &payload.path)?;
 
   if current_path == root {
@@ -604,7 +699,7 @@ fn move_entry(
   fs::rename(&current_path, &target_path).map_err(|error| error.to_string())?;
 
   if target_path.is_file() && is_markdown_file(&target_path) {
-    rewrite_parent_frontmatter(&target_path, &target_parent, &root)?;
+    frontmatter.rewrite_note_parent(&target_path, &target_parent)?;
   }
 
   Ok(CreatedPath {
@@ -655,6 +750,8 @@ pub fn run() {
       list_directory_tree,
       read_note,
       write_note,
+      journal_note_draft,
+      clear_note_draft,
       create_note,
       create_folder,
       rename_entry,
