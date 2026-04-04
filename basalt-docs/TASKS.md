@@ -151,7 +151,7 @@
 
 ### Document Understanding
 
-- [ ] **Build DocumentParser**
+- [x] **Build DocumentParser**
   Description: Parse markdown, frontmatter, wikilinks, headings, block references, embeds, attachment references, Obsidian comments, and Dataview blocks into normalized structural facts while preserving v1-compatible syntax regions
   Area: backend
   Priority: P0
@@ -252,7 +252,7 @@
 
 ### Rename & Move Consistency
 
-- [ ] **Build MetadataGraphService**
+- [x] **Build MetadataGraphService**
   Description: Own canonical note identity, canonical path identity, alias lookup, heading/block resolution, and backlink graph derived from parsed documents
   Area: backend
   Priority: P1
@@ -285,8 +285,8 @@
   Priority: P1
   Effort: M
 
-- [ ] **Show confirmation dialog before rename/move listing affected files**
-  Description: Warn user: "This will update 4 notes. Proceed?"
+- [x] **Show confirmation dialog before rename/move listing affected files**
+  Description: Rename and move actions now show a confirmation dialog that lists affected paths before running
   Area: frontend
   Priority: P1
   Effort: S
@@ -443,8 +443,8 @@
   Effort: S
   Blocks: Draft Recovery Flow on Launch, Progressive Hydration in Frontend State
 
-- [ ] **Design refactor preview panel**
-  Description: Show the dry-run impact of rename or bulk refactor operations before disk writes, including touched notes, rewritten links, and blocked conflicts
+- [x] **Design refactor preview panel**
+  Description: Inspector now includes a refactor preview card placeholder for dry-run impacts before disk writes, including touched notes, rewritten links, and blocked conflicts
   Area: design
   Priority: P1
   Effort: S

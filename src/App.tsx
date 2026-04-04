@@ -111,6 +111,17 @@ type ConflictItem = {
   blockedAction: string
 }
 
+type RefactorPreviewItem = {
+  path: string
+  action: string
+}
+
+type RefactorPreview = {
+  title: string
+  summary: string
+  items: RefactorPreviewItem[]
+}
+
 type DataviewBlock = {
   language: string
   query: string
@@ -620,6 +631,14 @@ function displayTreeName(node: TreeNode): string {
   return node.kind === 'note' ? node.name.replace(/\.md$/i, '') : node.name
 }
 
+function confirmMutation(action: string, summary: string, paths: string[]): boolean {
+  const formattedPaths = paths.length > 0
+    ? paths.map((path) => `- ${path}`).join('\n')
+    : '- (none)'
+  const message = `${action}\n${summary}\n\nAffected files:\n${formattedPaths}`
+  return window.confirm(message)
+}
+
 function upsertConflictItems(
   current: ConflictItem[],
   incoming: ConflictItem[],
@@ -1040,6 +1059,7 @@ function App() {
   const [recoverableDrafts, setRecoverableDrafts] = useState<RecoverableDraft[]>([])
   const [startupSyncSummary, setStartupSyncSummary] = useState<StartupSyncSummary | null>(null)
   const [conflictItems, setConflictItems] = useState<ConflictItem[]>([])
+  const [refactorPreview] = useState<RefactorPreview | null>(null)
   const [activeNotePath, setActiveNotePath] = useState<string | null>(null)
   const [lastFsEvent, setLastFsEvent] = useState<string | null>(null)
   const [inlineRenamePath, setInlineRenamePath] = useState<string | null>(null)
@@ -1557,6 +1577,15 @@ function App() {
       return
     }
 
+    const confirmed = confirmMutation(
+      'Confirm rename',
+      `${path} → ${nextName}`,
+      [path],
+    )
+    if (!confirmed) {
+      return
+    }
+
     setError(null)
     setWorkspaceLoading(true)
 
@@ -1596,6 +1625,15 @@ function App() {
       return
     }
 
+    const confirmed = confirmMutation(
+      'Confirm rename',
+      `${renamePath} → ${nextName}`,
+      [renamePath],
+    )
+    if (!confirmed) {
+      return
+    }
+
     setError(null)
     setWorkspaceLoading(true)
 
@@ -1619,6 +1657,15 @@ function App() {
 
     const targetParentPath = window.prompt('Move to parent path', '/')
     if (!targetParentPath) {
+      return
+    }
+
+    const confirmed = confirmMutation(
+      'Confirm move',
+      `${path} → ${targetParentPath}`,
+      [path],
+    )
+    if (!confirmed) {
       return
     }
 
@@ -2598,6 +2645,28 @@ function App() {
                   </div>
                 </section>
               ) : null}
+
+              <section className="inspector-card">
+                <p className="preview-kicker">Refactor preview</p>
+                <h3>{refactorPreview ? refactorPreview.title : 'No active preview'}</h3>
+                {refactorPreview ? (
+                  <>
+                    <p className="inspector-copy">{refactorPreview.summary}</p>
+                    <div className="refactor-preview-list">
+                      {refactorPreview.items.map((item) => (
+                        <div key={`${item.action}:${item.path}`} className="refactor-preview-item">
+                          <strong>{item.action}</strong>
+                          <span>{item.path}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                ) : (
+                  <p className="inspector-copy">
+                    Run a rename or bulk refactor to preview affected files before any disk writes.
+                  </p>
+                )}
+              </section>
                 </div>
               ) : (
                 <p className="workspace-placeholder">

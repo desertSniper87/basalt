@@ -225,6 +225,44 @@ struct WatcherState {
   current: Mutex<Option<WatchedVault>>,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GraphNote {
+  path: String,
+  title: String,
+  alias: Option<String>,
+  parent: Option<String>,
+  sibling: Option<String>,
+  wikilinks: Vec<String>,
+  embeds: Vec<String>,
+  attachments: Vec<String>,
+  headings: Vec<String>,
+  block_refs: Vec<String>,
+  comments: Vec<String>,
+  dataview_blocks: Vec<String>,
+}
+
+#[derive(Default)]
+struct MetadataGraphSnapshot {
+  notes: Vec<GraphNote>,
+  backlinks: HashMap<String, Vec<String>>,
+  refreshed_at_ms: i64,
+}
+
+#[derive(Default)]
+struct MetadataGraphState {
+  snapshot: Mutex<MetadataGraphSnapshot>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MetadataGraphSummary {
+  note_count: usize,
+  link_count: usize,
+  backlink_count: usize,
+  refreshed_at_ms: i64,
+}
+
 struct FrontmatterMutationService<'a> {
   root: &'a Path,
 }
@@ -1040,6 +1078,192 @@ fn split_frontmatter(content: &str) -> (Option<Vec<String>>, String) {
   (Some(frontmatter), body)
 }
 
+#[derive(Default)]
+struct ParsedDocument {
+  frontmatter: Vec<String>,
+  body: String,
+  wikilinks: Vec<String>,
+  headings: Vec<String>,
+  block_refs: Vec<String>,
+  embeds: Vec<String>,
+  attachments: Vec<String>,
+  comments: Vec<String>,
+  dataview_blocks: Vec<String>,
+}
+
+fn parse_document(content: &str) -> ParsedDocument {
+  let (frontmatter, body) = split_frontmatter(content);
+  let mut parsed = ParsedDocument {
+    frontmatter: frontmatter.unwrap_or_default(),
+    body,
+    ..ParsedDocument::default()
+  };
+
+  extract_wikilinks_and_embeds(
+    &parsed.body,
+    &mut parsed.wikilinks,
+    &mut parsed.embeds,
+    &mut parsed.attachments,
+  );
+  parsed.headings = extract_headings(&parsed.body);
+  parsed.block_refs = extract_block_refs(&parsed.body);
+  parsed.comments = extract_comments(&parsed.body);
+  parsed.dataview_blocks = extract_dataview_blocks(&parsed.body);
+
+  parsed
+}
+
+fn extract_wikilinks_and_embeds(
+  body: &str,
+  wikilinks: &mut Vec<String>,
+  embeds: &mut Vec<String>,
+  attachments: &mut Vec<String>,
+) {
+  let mut index = 0usize;
+  let bytes = body.as_bytes();
+
+  while let Some(start_offset) = body[index..].find("[[") {
+    let start = index + start_offset;
+    let search_start = start + 2;
+    let Some(end_offset) = body[search_start..].find("]]") else {
+      break;
+    };
+    let end = search_start + end_offset;
+    let raw = body[search_start..end].trim();
+    if !raw.is_empty() {
+      let is_embed = start > 0 && bytes[start - 1] == b'!';
+      if is_embed {
+        embeds.push(raw.to_string());
+        if is_attachment_target(raw) {
+          attachments.push(raw.to_string());
+        }
+      } else {
+        wikilinks.push(raw.to_string());
+      }
+    }
+    index = end + 2;
+  }
+}
+
+fn extract_headings(body: &str) -> Vec<String> {
+  body
+    .lines()
+    .filter_map(|line| {
+      let trimmed = line.trim_start();
+      if !trimmed.starts_with('#') {
+        return None;
+      }
+      let mut chars = trimmed.chars();
+      let mut count = 0usize;
+      while matches!(chars.next(), Some('#')) {
+        count += 1;
+      }
+      if count == 0 || count > 6 {
+        return None;
+      }
+      let heading = trimmed[count..].trim();
+      if heading.is_empty() {
+        None
+      } else {
+        Some(heading.to_string())
+      }
+    })
+    .collect()
+}
+
+fn extract_block_refs(body: &str) -> Vec<String> {
+  let mut refs = Vec::new();
+  for line in body.lines() {
+    let bytes = line.as_bytes();
+    let mut index = 0usize;
+    while index < bytes.len() {
+      if bytes[index] == b'^' {
+        let start = index + 1;
+        let mut end = start;
+        while end < bytes.len() {
+          let ch = bytes[end] as char;
+          if ch.is_ascii_alphanumeric() || ch == '-' {
+            end += 1;
+          } else {
+            break;
+          }
+        }
+        if end > start {
+          refs.push(line[start..end].to_string());
+        }
+        index = end;
+        continue;
+      }
+      index += 1;
+    }
+  }
+  refs
+}
+
+fn extract_comments(body: &str) -> Vec<String> {
+  let mut comments = Vec::new();
+  let mut index = 0usize;
+  while let Some(start_offset) = body[index..].find("%%") {
+    let start = index + start_offset + 2;
+    let Some(end_offset) = body[start..].find("%%") else {
+      break;
+    };
+    let end = start + end_offset;
+    let content = body[start..end].trim();
+    if !content.is_empty() {
+      comments.push(content.to_string());
+    }
+    index = end + 2;
+  }
+  comments
+}
+
+fn extract_dataview_blocks(body: &str) -> Vec<String> {
+  let mut blocks = Vec::new();
+  let mut current = Vec::new();
+  let mut in_block = false;
+
+  for line in body.lines() {
+    if !in_block {
+      let trimmed = line.trim_start();
+      if trimmed.starts_with("```dataview") {
+        in_block = true;
+        current.clear();
+      }
+      continue;
+    }
+
+    if line.trim_start().starts_with("```") {
+      if !current.is_empty() {
+        blocks.push(current.join("\n"));
+      } else {
+        blocks.push(String::new());
+      }
+      in_block = false;
+      current.clear();
+      continue;
+    }
+
+    current.push(line.to_string());
+  }
+
+  blocks
+}
+
+fn is_attachment_target(target: &str) -> bool {
+  let lowered = target.trim().to_ascii_lowercase();
+  if lowered.ends_with(".md") {
+    return false;
+  }
+  let Some(ext) = lowered.rsplit('.').next() else {
+    return false;
+  };
+  matches!(
+    ext,
+    "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "pdf" | "mp3" | "mp4" | "mov" | "wav"
+  )
+}
+
 fn upsert_frontmatter_field(
   lines: &mut Vec<String>,
   key: &str,
@@ -1099,13 +1323,12 @@ fn unquote_frontmatter_value(value: &str) -> String {
   trimmed.to_string()
 }
 
-fn extract_indexed_frontmatter(content: &str, note_path: &Path) -> IndexedFrontmatter {
-  let (frontmatter, _) = split_frontmatter(content);
+fn parse_frontmatter_fields(frontmatter: &[String]) -> (Option<String>, Option<String>, Option<String>) {
   let mut alias = None;
   let mut parent = None;
   let mut sibling = None;
 
-  for line in frontmatter.unwrap_or_default() {
+  for line in frontmatter {
     let Some((raw_key, raw_value)) = line.split_once(':') else {
       continue;
     };
@@ -1120,12 +1343,94 @@ fn extract_indexed_frontmatter(content: &str, note_path: &Path) -> IndexedFrontm
     }
   }
 
+  (alias, parent, sibling)
+}
+
+fn extract_indexed_frontmatter(content: &str, note_path: &Path) -> IndexedFrontmatter {
+  let parsed = parse_document(content);
+  let (alias, parent, sibling) = parse_frontmatter_fields(&parsed.frontmatter);
+
   IndexedFrontmatter {
     title: note_title_from_path(note_path),
     alias,
     parent,
     sibling,
   }
+}
+
+fn build_metadata_graph(
+  app: &tauri::AppHandle,
+  root: &Path,
+) -> Result<MetadataGraphSnapshot, String> {
+  let entries = MetadataStore::new(app).list_note_metadata_index(root)?;
+  let mut notes = Vec::with_capacity(entries.len());
+  let mut backlinks: HashMap<String, Vec<String>> = HashMap::new();
+  let mut link_count = 0usize;
+
+  for entry in entries {
+    let note_path = resolve_note_path(root, &entry.path)?;
+    let content = fs::read_to_string(&note_path).map_err(|error| error.to_string())?;
+    let parsed = parse_document(&content);
+    let (alias, parent, sibling) = parse_frontmatter_fields(&parsed.frontmatter);
+    let title = note_title_from_path(&note_path);
+
+    let mut note_links = Vec::new();
+    note_links.extend(parsed.wikilinks.iter().cloned());
+    note_links.extend(parsed.embeds.iter().cloned());
+
+    for target in &note_links {
+      backlinks
+        .entry(target.clone())
+        .or_default()
+        .push(entry.path.clone());
+    }
+    link_count += note_links.len();
+
+    notes.push(GraphNote {
+      path: entry.path,
+      title,
+      alias,
+      parent,
+      sibling,
+      wikilinks: parsed.wikilinks,
+      embeds: parsed.embeds,
+      attachments: parsed.attachments,
+      headings: parsed.headings,
+      block_refs: parsed.block_refs,
+      comments: parsed.comments,
+      dataview_blocks: parsed.dataview_blocks,
+    });
+  }
+
+  Ok(MetadataGraphSnapshot {
+    notes,
+    backlinks,
+    refreshed_at_ms: MetadataStore::current_time_ms()?,
+  })
+}
+
+fn refresh_metadata_graph_snapshot(
+  app: &tauri::AppHandle,
+  root: &Path,
+) -> Result<MetadataGraphSummary, String> {
+  let snapshot = build_metadata_graph(app, root)?;
+  let summary = MetadataGraphSummary {
+    note_count: snapshot.notes.len(),
+    link_count: snapshot
+      .notes
+      .iter()
+      .map(|note| note.wikilinks.len() + note.embeds.len())
+      .sum(),
+    backlink_count: snapshot.backlinks.len(),
+    refreshed_at_ms: snapshot.refreshed_at_ms,
+  };
+
+  let state = app.state::<MetadataGraphState>();
+  if let Ok(mut locked) = state.snapshot.lock() {
+    *locked = snapshot;
+  }
+
+  Ok(summary)
 }
 
 fn collect_tree(root: &Path, current_dir: &Path) -> Result<Vec<TreeNode>, String> {
@@ -1330,6 +1635,9 @@ fn get_initial_state(
     );
   }
   MetadataStore::new(&app).sync_vault_snapshot(&root)?;
+  if let Err(error) = refresh_metadata_graph_snapshot(&app, &root) {
+    log::warn!("metadata graph refresh failed: {}", error);
+  }
   emit_domain_event(
     &app,
     "IndexRefreshCompleted",
@@ -1366,6 +1674,15 @@ fn get_initial_state(
     started_at.elapsed().as_millis()
   );
   Ok(result)
+}
+
+#[tauri::command]
+fn refresh_metadata_graph(
+  app: tauri::AppHandle,
+  vault_root: String,
+) -> Result<MetadataGraphSummary, String> {
+  let root = ensure_vault_root(&vault_root)?;
+  refresh_metadata_graph_snapshot(&app, &root)
 }
 
 #[tauri::command]
@@ -2003,6 +2320,7 @@ pub fn run() {
     .manage(WatcherState {
       current: Mutex::new(None),
     })
+    .manage(MetadataGraphState::default())
     .plugin(tauri_plugin_dialog::init())
     .plugin(tauri_plugin_store::Builder::default().build())
     .setup(|app| {
@@ -2023,6 +2341,7 @@ pub fn run() {
       list_directory_tree,
       start_vault_watch,
       stop_vault_watch,
+      refresh_metadata_graph,
       read_note,
       open_note_workflow,
       list_note_metadata_index,
