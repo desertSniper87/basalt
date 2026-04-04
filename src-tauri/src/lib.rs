@@ -177,6 +177,25 @@ struct SearchNotesPayload {
   limit: Option<usize>,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ResolvedLinkTarget {
+  raw: String,
+  display: String,
+  resolved_path: Option<String>,
+  resolved_heading: Option<String>,
+  resolved_block_ref: Option<String>,
+  is_attachment: bool,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NoteLinkResolution {
+  sibling: Option<ResolvedLinkTarget>,
+  wikilinks: Vec<ResolvedLinkTarget>,
+  embeds: Vec<ResolvedLinkTarget>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DataviewQueryResult {
@@ -262,6 +281,7 @@ struct GraphNote {
 struct MetadataGraphSnapshot {
   notes: Vec<GraphNote>,
   backlinks: HashMap<String, Vec<String>>,
+  attachment_paths: HashMap<String, String>,
   refreshed_at_ms: i64,
 }
 
@@ -1370,6 +1390,35 @@ fn collect_markdown_descendants(path: &Path) -> Result<Vec<PathBuf>, String> {
   Ok(notes)
 }
 
+fn collect_attachment_index(
+  root: &Path,
+  current_path: &Path,
+  attachments: &mut HashMap<String, String>,
+) -> Result<(), String> {
+  for entry in fs::read_dir(current_path).map_err(|error| error.to_string())? {
+    let entry = entry.map_err(|error| error.to_string())?;
+    let entry_path = entry.path();
+    let metadata = entry.metadata().map_err(|error| error.to_string())?;
+
+    if metadata.is_dir() {
+      collect_attachment_index(root, &entry_path, attachments)?;
+      continue;
+    }
+
+    if !metadata.is_file() || is_markdown_file(&entry_path) {
+      continue;
+    }
+
+    let relative_path = relative_vault_path(root, &entry_path)?;
+    attachments.insert(relative_path.to_lowercase(), relative_path.clone());
+    if let Some(file_name) = entry_path.file_name().and_then(|value| value.to_str()) {
+      attachments.entry(file_name.to_lowercase()).or_insert(relative_path);
+    }
+  }
+
+  Ok(())
+}
+
 fn content_hash(content: &str) -> String {
   blake3::hash(content.as_bytes()).to_hex().to_string()
 }
@@ -1766,6 +1815,7 @@ fn build_metadata_graph(
   let entries = MetadataStore::new(app).list_note_metadata_index(root)?;
   let mut notes = Vec::with_capacity(entries.len());
   let mut backlinks: HashMap<String, Vec<String>> = HashMap::new();
+  let mut attachment_paths = HashMap::new();
 
   for entry in entries {
     let note_path = resolve_note_path(root, &entry.path)?;
@@ -1800,9 +1850,12 @@ fn build_metadata_graph(
     });
   }
 
+  collect_attachment_index(root, root, &mut attachment_paths)?;
+
   Ok(MetadataGraphSnapshot {
     notes,
     backlinks,
+    attachment_paths,
     refreshed_at_ms: MetadataStore::current_time_ms()?,
   })
 }
@@ -1845,6 +1898,130 @@ fn note_reference_matches(title: &str, content: &str, frontmatter: &[String]) ->
   matches!(parent.as_deref(), Some(value) if value.trim() == expected)
     || matches!(sibling.as_deref(), Some(value) if value.trim() == expected)
     || matches!(alias.as_deref(), Some(value) if value.trim() == expected)
+}
+
+fn split_link_target(raw: &str) -> (&str, Option<&str>, Option<&str>) {
+  let (target, _) = raw.split_once('|').unwrap_or((raw, ""));
+  if let Some((base, heading)) = target.split_once('#') {
+    return (base.trim(), Some(heading.trim()), None);
+  }
+  if let Some((base, block_ref)) = target.split_once('^') {
+    return (base.trim(), None, Some(block_ref.trim()));
+  }
+  (target.trim(), None, None)
+}
+
+fn normalized_link_lookup(value: &str) -> String {
+  value
+    .trim()
+    .trim_matches('[')
+    .trim_matches(']')
+    .trim_start_matches('/')
+    .trim_end_matches(".md")
+    .to_lowercase()
+}
+
+fn resolved_display(raw: &str) -> String {
+  raw.split('|').nth(1).map(str::trim).filter(|value| !value.is_empty()).unwrap_or(raw).to_string()
+}
+
+fn resolve_graph_link_target(
+  snapshot: &MetadataGraphSnapshot,
+  raw: &str,
+) -> ResolvedLinkTarget {
+  let (base, heading, block_ref) = split_link_target(raw);
+  let display = resolved_display(raw);
+  let normalized_base = normalized_link_lookup(base);
+
+  let matched_note = snapshot.notes.iter().find(|note| {
+    normalized_link_lookup(&note.title) == normalized_base
+      || note
+        .alias
+        .as_deref()
+        .map(normalized_link_lookup)
+        .as_deref()
+        == Some(normalized_base.as_str())
+      || normalized_link_lookup(&note.path) == normalized_base
+      || normalized_link_lookup(note.path.trim_start_matches('/')) == normalized_base
+  });
+
+  if let Some(note) = matched_note {
+    let resolved_heading = heading.and_then(|value| {
+      note
+        .headings
+        .iter()
+        .find(|candidate| candidate.trim().eq_ignore_ascii_case(value))
+        .cloned()
+    });
+    let resolved_block_ref = block_ref.and_then(|value| {
+      note
+        .block_refs
+        .iter()
+        .find(|candidate| candidate.trim().eq_ignore_ascii_case(value))
+        .cloned()
+    });
+
+    return ResolvedLinkTarget {
+      raw: raw.to_string(),
+      display,
+      resolved_path: Some(note.path.clone()),
+      resolved_heading,
+      resolved_block_ref,
+      is_attachment: false,
+    };
+  }
+
+  let attachment_path = snapshot
+    .attachment_paths
+    .get(&base.trim().trim_start_matches('/').to_lowercase())
+    .cloned()
+    .or_else(|| snapshot.attachment_paths.get(&normalized_base).cloned());
+
+  ResolvedLinkTarget {
+    raw: raw.to_string(),
+    display,
+    resolved_path: attachment_path,
+    resolved_heading: None,
+    resolved_block_ref: None,
+    is_attachment: attachment_path.is_some() || is_attachment_target(base),
+  }
+}
+
+fn resolve_note_links_from_snapshot(
+  snapshot: &MetadataGraphSnapshot,
+  note_path: &str,
+) -> NoteLinkResolution {
+  let Some(note) = snapshot.notes.iter().find(|entry| entry.path == note_path) else {
+    return NoteLinkResolution {
+      sibling: None,
+      wikilinks: Vec::new(),
+      embeds: Vec::new(),
+    };
+  };
+
+  let sibling = note
+    .sibling
+    .as_deref()
+    .map(|value| value.trim().trim_start_matches("[[").trim_end_matches("]]").to_string())
+    .filter(|value| !value.is_empty())
+    .map(|raw| resolve_graph_link_target(snapshot, &raw));
+
+  let wikilinks = note
+    .wikilinks
+    .iter()
+    .map(|raw| resolve_graph_link_target(snapshot, raw))
+    .collect::<Vec<_>>();
+  let embeds = note
+    .embeds
+    .iter()
+    .map(|raw| resolve_graph_link_target(snapshot, raw))
+    .collect::<Vec<_>>();
+
+  NoteLinkResolution {
+    sibling,
+    wikilinks,
+    embeds,
+  }
 }
 
 fn build_refactor_preview(
@@ -2213,6 +2390,25 @@ fn refresh_metadata_graph(
 ) -> Result<MetadataGraphSummary, String> {
   let root = ensure_vault_root(&vault_root)?;
   refresh_metadata_graph_snapshot(&app, &root)
+}
+
+#[tauri::command]
+fn resolve_note_links(
+  app: tauri::AppHandle,
+  vault_root: String,
+  note_path: String,
+) -> Result<NoteLinkResolution, String> {
+  let root = ensure_vault_root(&vault_root)?;
+  let state = app.state::<MetadataGraphState>();
+
+  if let Ok(snapshot) = state.snapshot.lock() {
+    if !snapshot.notes.is_empty() {
+      return Ok(resolve_note_links_from_snapshot(&snapshot, &note_path));
+    }
+  }
+
+  let snapshot = build_metadata_graph(&app, &root)?;
+  Ok(resolve_note_links_from_snapshot(&snapshot, &note_path))
 }
 
 #[tauri::command]
@@ -2974,6 +3170,7 @@ pub fn run() {
       start_vault_watch,
       stop_vault_watch,
       refresh_metadata_graph,
+      resolve_note_links,
       preview_refactor,
       read_note,
       open_note_workflow,

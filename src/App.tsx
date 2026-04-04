@@ -133,6 +133,21 @@ type WikilinkTarget = {
   resolvedPath: string | null
 }
 
+type ResolvedLinkTarget = {
+  raw: string
+  display: string
+  resolvedPath: string | null
+  resolvedHeading: string | null
+  resolvedBlockRef: string | null
+  isAttachment: boolean
+}
+
+type NoteLinkResolution = {
+  sibling: ResolvedLinkTarget | null
+  wikilinks: ResolvedLinkTarget[]
+  embeds: ResolvedLinkTarget[]
+}
+
 type DataviewQueryResultNote = {
   path: string
   title: string
@@ -524,6 +539,16 @@ async function deleteEntry(
   })
 }
 
+async function resolveNoteLinks(
+  vaultRoot: string,
+  notePath: string,
+): Promise<NoteLinkResolution> {
+  return invoke<NoteLinkResolution>('resolve_note_links', {
+    vaultRoot,
+    notePath,
+  })
+}
+
 function flattenTree(nodes: TreeNode[]): number {
   let count = 0
   for (const node of nodes) {
@@ -531,37 +556,6 @@ function flattenTree(nodes: TreeNode[]): number {
     count += flattenTree(node.children)
   }
   return count
-}
-
-function normalizeLinkTarget(value: string): string {
-  const trimmed = value.trim()
-  const wikiMatch = trimmed.match(/^\[\[(.+?)\]\]$/)
-  const unwrapped = wikiMatch ? wikiMatch[1] : trimmed
-  return unwrapped.split('#')[0].split('|')[0].trim().toLowerCase()
-}
-
-function findNotePathByTitle(nodes: TreeNode[], target: string): string | null {
-  const normalizedTarget = normalizeLinkTarget(target)
-  if (!normalizedTarget) {
-    return null
-  }
-
-  for (const node of nodes) {
-    if (node.kind === 'note') {
-      const noteTitle = node.name.replace(/\.md$/i, '').trim().toLowerCase()
-      if (noteTitle === normalizedTarget) {
-        return node.path
-      }
-      continue
-    }
-
-    const childMatch = findNotePathByTitle(node.children, target)
-    if (childMatch) {
-      return childMatch
-    }
-  }
-
-  return null
 }
 
 function previewSnippet(content: string | null): string {
@@ -730,35 +724,6 @@ function dataviewSupportCopy(query: string): string {
   }
 
   return 'Live rendering is not implemented yet. Basalt keeps the block editable in markdown and reserves this panel for the future Dataview result view.'
-}
-
-function extractWikilinkTargets(
-  content: string,
-  tree: TreeNode[],
-): WikilinkTarget[] {
-  const seen = new Set<string>()
-  const matches = content.matchAll(/\[\[([^[\]]+?)\]\]/g)
-  const links: WikilinkTarget[] = []
-
-  for (const match of matches) {
-    const raw = match[1].trim()
-    if (!raw || seen.has(raw)) {
-      continue
-    }
-
-    seen.add(raw)
-    const display = raw.includes('|')
-      ? raw.split('|').at(-1)?.trim() || raw
-      : raw
-
-    links.push({
-      raw,
-      display,
-      resolvedPath: findNotePathByTitle(tree, raw),
-    })
-  }
-
-  return links
 }
 
 function TreeBranch(props: {
