@@ -1,11 +1,24 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Space+Grotesk:wght@400;500;700&family=JetBrains+Mono:wght@400;500&display=swap');
+
 :root {
-  --page-bg: #f5f1e8;
-  --body-color: #61584e;
-  --heading-color: #231d18;
-  --muted: #85796b;
-  --sans-font: 'Avenir Next', 'Segoe UI', sans-serif;
-  --heading-font: 'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Georgia, serif;
-  --mono-font: 'SFMono-Regular', 'Cascadia Code', Consolas, monospace;
+  --page-bg: #0d0e11;
+  --body-color: #c5cad5;
+  --heading-color: #e3e5f0;
+  --muted: #8d95a4;
+  --panel: #171a1f;
+  --panel-2: #1d2026;
+  --panel-3: #121317;
+  --panel-border: #2a2f39;
+  --surface-soft: #22262e;
+  --accent: #acc7ff;
+  --accent-strong: #96b9ff;
+  --accent-bg: #23324d;
+  --success: #89d9b0;
+  --error: #ee7d77;
+  --sans-font: 'Inter', 'Segoe UI', sans-serif;
+  --heading-font: 'Inter', 'Segoe UI', sans-serif;
+  --label-font: 'Space Grotesk', 'Inter', sans-serif;
+  --mono-font: 'JetBrains Mono', 'SFMono-Regular', 'Cascadia Code', monospace;
 
   font: 18px/1.5 var(--sans-font);
   letter-spacing: 0.01em;
@@ -25,6 +38,7 @@ body {
   margin: 0;
   min-width: 320px;
   min-height: 100vh;
+  background: var(--page-bg);
 }
 
 #root {
@@ -34,8 +48,8 @@ body {
 h1,
 h2 {
   font-family: var(--heading-font);
-  font-weight: 600;
-  letter-spacing: -0.03em;
+  font-weight: 700;
+  letter-spacing: -0.04em;
 }
 
 p {
@@ -49,11 +63,20 @@ select {
   font: inherit;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --page-bg: #171615;
-    --body-color: #d2c7b8;
-    --heading-color: #f4ecdf;
-    --muted: #9d8f7e;
-  }
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2a2f39;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3a404c;
 }

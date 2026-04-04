@@ -373,6 +373,18 @@ async function startWorkspaceRefresh(vaultRoot: string): Promise<void> {
   await invoke('start_workspace_refresh', { vaultRoot })
 }
 
+async function previewRefactor(
+  vaultRoot: string,
+  payload: {
+    kind: string
+    path: string
+    targetName?: string
+    targetParentPath?: string
+  },
+): Promise<RefactorPreview> {
+  return invoke<RefactorPreview>('preview_refactor', { vaultRoot, payload })
+}
+
 async function openNoteWorkflow(
   vaultRoot: string,
   notePath: string,
@@ -955,10 +967,8 @@ function TreeBranch(props: {
                 )}
               </details>
             ) : (
-              <button
+              <div
                 className={`tree-note${isActive ? ' active' : ''}${isDragging ? ' dragging' : ''}`}
-                onClick={() => onSelectNote(node.path)}
-                type="button"
                 draggable
                 onDragStart={(event) => {
                   event.stopPropagation()
@@ -997,15 +1007,18 @@ function TreeBranch(props: {
                     }}
                   />
                 ) : (
-                  <span
+                  <button
+                    className="tree-note-label"
+                    onClick={() => onSelectNote(node.path)}
                     onDoubleClick={(event) => {
                       event.preventDefault()
                       event.stopPropagation()
                       onStartInlineRename(node.path, displayTreeName(node))
                     }}
+                    type="button"
                   >
                     {displayTreeName(node)}
-                  </span>
+                  </button>
                 )}
                 <span className="tree-actions inline-note-actions">
                   <button
@@ -1039,7 +1052,7 @@ function TreeBranch(props: {
                     delete
                   </button>
                 </span>
-              </button>
+              </div>
             )}
           </li>
         )
@@ -1059,7 +1072,7 @@ function App() {
   const [recoverableDrafts, setRecoverableDrafts] = useState<RecoverableDraft[]>([])
   const [startupSyncSummary, setStartupSyncSummary] = useState<StartupSyncSummary | null>(null)
   const [conflictItems, setConflictItems] = useState<ConflictItem[]>([])
-  const [refactorPreview] = useState<RefactorPreview | null>(null)
+  const [refactorPreview, setRefactorPreview] = useState<RefactorPreview | null>(null)
   const [activeNotePath, setActiveNotePath] = useState<string | null>(null)
   const [lastFsEvent, setLastFsEvent] = useState<string | null>(null)
   const [inlineRenamePath, setInlineRenamePath] = useState<string | null>(null)
@@ -1577,12 +1590,27 @@ function App() {
       return
     }
 
-    const confirmed = confirmMutation(
-      'Confirm rename',
-      `${path} → ${nextName}`,
-      [path],
-    )
+    let preview: RefactorPreview | null = null
+    try {
+      preview = await previewRefactor(vaultRoot, {
+        kind: 'rename',
+        path,
+        targetName: nextName,
+      })
+      setRefactorPreview(preview)
+    } catch {
+      preview = null
+    }
+
+    const confirmed = preview
+      ? confirmMutation(
+          'Confirm rename',
+          preview.summary,
+          preview.items.map((item) => item.path),
+        )
+      : confirmMutation('Confirm rename', `${path} → ${nextName}`, [path])
     if (!confirmed) {
+      setRefactorPreview(null)
       return
     }
 
@@ -1592,6 +1620,7 @@ function App() {
     try {
       const renamed = await renameEntry(vaultRoot, path, nextName)
       await refreshWorkspace(remapActivePath(activeNotePath, path, renamed.path))
+      setRefactorPreview(null)
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -1599,6 +1628,7 @@ function App() {
           : 'Unable to rename the selected entry.',
       )
       setWorkspaceLoading(false)
+      setRefactorPreview(null)
     }
   }
 
@@ -1625,12 +1655,27 @@ function App() {
       return
     }
 
-    const confirmed = confirmMutation(
-      'Confirm rename',
-      `${renamePath} → ${nextName}`,
-      [renamePath],
-    )
+    let preview: RefactorPreview | null = null
+    try {
+      preview = await previewRefactor(vaultRoot, {
+        kind: 'rename',
+        path: renamePath,
+        targetName: nextName,
+      })
+      setRefactorPreview(preview)
+    } catch {
+      preview = null
+    }
+
+    const confirmed = preview
+      ? confirmMutation(
+          'Confirm rename',
+          preview.summary,
+          preview.items.map((item) => item.path),
+        )
+      : confirmMutation('Confirm rename', `${renamePath} → ${nextName}`, [renamePath])
     if (!confirmed) {
+      setRefactorPreview(null)
       return
     }
 
@@ -1640,6 +1685,7 @@ function App() {
     try {
       const renamed = await renameEntry(vaultRoot, renamePath, nextName)
       await refreshWorkspace(remapActivePath(activeNotePath, renamePath, renamed.path))
+      setRefactorPreview(null)
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -1647,6 +1693,7 @@ function App() {
           : 'Unable to rename the selected entry.',
       )
       setWorkspaceLoading(false)
+      setRefactorPreview(null)
     }
   }
 
@@ -1660,12 +1707,27 @@ function App() {
       return
     }
 
-    const confirmed = confirmMutation(
-      'Confirm move',
-      `${path} → ${targetParentPath}`,
-      [path],
-    )
+    let preview: RefactorPreview | null = null
+    try {
+      preview = await previewRefactor(vaultRoot, {
+        kind: 'move',
+        path,
+        targetParentPath,
+      })
+      setRefactorPreview(preview)
+    } catch {
+      preview = null
+    }
+
+    const confirmed = preview
+      ? confirmMutation(
+          'Confirm move',
+          preview.summary,
+          preview.items.map((item) => item.path),
+        )
+      : confirmMutation('Confirm move', `${path} → ${targetParentPath}`, [path])
     if (!confirmed) {
+      setRefactorPreview(null)
       return
     }
 
@@ -1675,6 +1737,7 @@ function App() {
     try {
       const moved = await moveEntry(vaultRoot, path, targetParentPath)
       await refreshWorkspace(remapActivePath(activeNotePath, path, moved.path))
+      setRefactorPreview(null)
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -1682,6 +1745,7 @@ function App() {
           : 'Unable to move the selected entry.',
       )
       setWorkspaceLoading(false)
+      setRefactorPreview(null)
     }
   }
 
@@ -1959,6 +2023,9 @@ function App() {
   }, [openSession, vaultRoot])
 
   const workspaceReady = Boolean(vaultRoot && hydrationTier !== 'idle')
+  const vaultDisplayName = vaultRoot
+    ? vaultRoot.split('/').filter(Boolean).at(-1) ?? 'Vault'
+    : 'Vault'
   const noteCount = flattenTree(tree.filter((node) => node.kind === 'directory')) +
     tree.filter((node) => node.kind === 'note').length
   const saveStateLabel =
@@ -2000,9 +2067,17 @@ function App() {
       ? `Editor: ${saveStateLabel}`
       : 'Editor: no note open',
   ]
+  const workspaceStatuses = [
+    openSession.note ? saveStateLabel : 'No note open',
+    workspaceLoading ? 'Indexing in background' : 'Index ready',
+    lastFsEvent ?? 'Watcher active',
+    startupSyncSummary
+      ? `${startupSyncSummary.unchangedCount} synced, ${startupSyncSummary.reindexCount} reindex`
+      : 'Startup sync idle',
+  ]
 
   return (
-    <main className="app-shell">
+    <main className={`app-shell${vaultRoot ? ' app-shell-workspace' : ''}`}>
       {quickOpenVisible ? (
         <div className="quick-open-overlay" onClick={() => setQuickOpenVisible(false)}>
           <Suspense
@@ -2062,6 +2137,52 @@ function App() {
           </Suspense>
         </div>
       ) : null}
+      {vaultRoot ? (
+        <section className="workspace-topbar">
+          <div className="workspace-topbar-brand">
+            <p className="eyebrow">Focused markdown workspace</p>
+            <div className="workspace-topbar-title">
+              <h1>Basalt</h1>
+              <span>{vaultDisplayName} · {noteCount} notes indexed</span>
+            </div>
+          </div>
+          <nav className="workspace-topbar-nav" aria-label="Workspace">
+            <button className="workspace-nav-chip active" type="button">Editor</button>
+            <button className="workspace-nav-chip" type="button">Recent</button>
+            <button
+              className="workspace-nav-chip"
+              type="button"
+              onClick={() => {
+                setQuickOpenVisible(true)
+                setQuickOpenQuery('')
+              }}
+            >
+              Quick open
+            </button>
+          </nav>
+          <div className="workspace-topbar-actions">
+            <button
+              className="quick-find-trigger"
+              type="button"
+              onClick={() => {
+                setQuickOpenVisible(true)
+                setQuickOpenQuery('')
+              }}
+            >
+              Quick find
+              <kbd>Cmd+P</kbd>
+            </button>
+            <button
+              className="primary-action compact"
+              onClick={() => void handlePickVaultRoot()}
+              disabled={loading || picking}
+            >
+              {picking ? 'Opening…' : 'Change vault'}
+            </button>
+          </div>
+        </section>
+      ) : (
+        <>
       <section className="hero-panel">
         <p className="eyebrow">Obsidian companion editor</p>
         <h1>Basalt keeps your vault local and your structure intact.</h1>
@@ -2247,6 +2368,8 @@ function App() {
           </div>
         </div>
       </section>
+        </>
+      )}
 
       <section className="workspace-shell">
         <aside className="tree-panel">
@@ -2261,8 +2384,13 @@ function App() {
             )}
           >
             <TreePanelBoundary>
+              <div className="sidebar-brand">
+                <p className="card-label">Vault</p>
+                <h2>{vaultDisplayName}</h2>
+                <p>{noteCount} notes</p>
+              </div>
               <div className="panel-heading">
-                <p className="card-label">Tree</p>
+                <p className="card-label">Navigator</p>
                 <span>{tree.length > 0 ? `${noteCount} items` : 'No notes yet'}</span>
               </div>
 
@@ -2677,6 +2805,14 @@ function App() {
           </Suspense>
         </aside>
       </section>
+      {vaultRoot ? (
+        <footer className="workspace-statusbar">
+          {workspaceStatuses.map((status) => (
+            <span key={status}>{status}</span>
+          ))}
+          {error ? <span className="status-error">{error}</span> : null}
+        </footer>
+      ) : null}
     </main>
   )
 }

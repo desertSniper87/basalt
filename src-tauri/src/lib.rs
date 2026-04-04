@@ -30,7 +30,7 @@ enum TreeNodeKind {
   Note,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct InitialState {
   vault_root: String,
@@ -41,7 +41,7 @@ struct InitialState {
   startup_sync_summary: StartupSyncSummary,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct NoteDocument {
   path: String,
@@ -123,7 +123,7 @@ struct JournalDraftRecord {
   updated_at_ms: u128,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RecoverableDraft {
   note_path: String,
@@ -135,7 +135,7 @@ struct RecoverableDraft {
   note_exists: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct StartupSyncSummary {
   unchanged_count: usize,
@@ -151,7 +151,7 @@ struct MetadataEntrySnapshot {
   content_hash: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct NoteMetadataIndexEntry {
   path: String,
@@ -168,21 +168,21 @@ struct DataviewQueryResult {
   notes: Vec<NoteMetadataIndexEntry>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct StartupHydration {
   initial_state: InitialState,
   note_metadata_index: Vec<NoteMetadataIndexEntry>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SaveNoteWorkflowResult {
   note: NoteDocument,
   note_metadata_index: Vec<NoteMetadataIndexEntry>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ProgressiveHydration {
   readiness_tier: String,
@@ -261,6 +261,30 @@ struct MetadataGraphSummary {
   link_count: usize,
   backlink_count: usize,
   refreshed_at_ms: i64,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RefactorPreviewPayload {
+  kind: String,
+  path: String,
+  target_name: Option<String>,
+  target_parent_path: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RefactorPreviewItem {
+  path: String,
+  action: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RefactorPreview {
+  title: String,
+  summary: String,
+  items: Vec<RefactorPreviewItem>,
 }
 
 struct FrontmatterMutationService<'a> {
@@ -1026,6 +1050,72 @@ fn note_title_from_path(path: &Path) -> String {
     .unwrap_or_else(|| "Untitled note".into())
 }
 
+fn rewrite_wikilink_targets(
+  content: &str,
+  old_title: &str,
+  new_title: &str,
+) -> Option<String> {
+  if old_title.trim().is_empty() || old_title == new_title {
+    return None;
+  }
+
+  let mut output = String::with_capacity(content.len());
+  let mut index = 0usize;
+
+  while let Some(start_offset) = content[index..].find("[[") {
+    let start = index + start_offset;
+    let search_start = start + 2;
+    let Some(end_offset) = content[search_start..].find("]]") else {
+      break;
+    };
+    let end = search_start + end_offset;
+
+    output.push_str(&content[index..start]);
+    let inner = &content[search_start..end];
+
+    let (target, display) = inner.split_once('|').unwrap_or((inner, ""));
+    let mut split_index = None;
+    for (pos, ch) in target.char_indices() {
+      if ch == '#' || ch == '^' {
+        split_index = Some(pos);
+        break;
+      }
+    }
+
+    let (base, suffix) = match split_index {
+      Some(pos) => (&target[..pos], Some(&target[pos..])),
+      None => (target, None),
+    };
+
+    if base.trim() == old_title {
+      output.push_str("[[");
+      output.push_str(new_title);
+      if let Some(rest) = suffix {
+        output.push_str(rest);
+      }
+      if !display.is_empty() {
+        output.push('|');
+        output.push_str(display);
+      }
+      output.push_str("]]");
+    } else {
+      output.push_str("[[");
+      output.push_str(inner);
+      output.push_str("]]");
+    }
+
+    index = end + 2;
+  }
+
+  output.push_str(&content[index..]);
+
+  if output == content {
+    None
+  } else {
+    Some(output)
+  }
+}
+
 fn content_hash(content: &str) -> String {
   blake3::hash(content.as_bytes()).to_hex().to_string()
 }
@@ -1365,7 +1455,6 @@ fn build_metadata_graph(
   let entries = MetadataStore::new(app).list_note_metadata_index(root)?;
   let mut notes = Vec::with_capacity(entries.len());
   let mut backlinks: HashMap<String, Vec<String>> = HashMap::new();
-  let mut link_count = 0usize;
 
   for entry in entries {
     let note_path = resolve_note_path(root, &entry.path)?;
@@ -1384,8 +1473,6 @@ fn build_metadata_graph(
         .or_default()
         .push(entry.path.clone());
     }
-    link_count += note_links.len();
-
     notes.push(GraphNote {
       path: entry.path,
       title,
@@ -1431,6 +1518,110 @@ fn refresh_metadata_graph_snapshot(
   }
 
   Ok(summary)
+}
+
+fn note_reference_matches(title: &str, content: &str, frontmatter: &[String]) -> bool {
+  if title.trim().is_empty() {
+    return false;
+  }
+  let needle = format!("[[{}", title.trim());
+  if content.contains(&needle) {
+    return true;
+  }
+
+  let (alias, parent, sibling) = parse_frontmatter_fields(frontmatter);
+  let expected = format!("[[{}]]", title.trim());
+  matches!(parent.as_deref(), Some(value) if value.trim() == expected)
+    || matches!(sibling.as_deref(), Some(value) if value.trim() == expected)
+    || matches!(alias.as_deref(), Some(value) if value.trim() == expected)
+}
+
+fn build_refactor_preview(
+  app: &tauri::AppHandle,
+  root: &Path,
+  payload: RefactorPreviewPayload,
+) -> Result<RefactorPreview, String> {
+  let current_path = resolve_existing_path(root, &payload.path)?;
+
+  if payload.kind == "move" {
+    let action = if current_path.is_dir() {
+      "move-directory"
+    } else {
+      "move-note"
+    };
+    return Ok(RefactorPreview {
+      title: "Move preview".into(),
+      summary: "Move will update parent frontmatter for the selected note or folder.".into(),
+      items: vec![RefactorPreviewItem {
+        path: payload.path,
+        action: action.into(),
+      }],
+    });
+  }
+
+  if payload.kind != "rename" {
+    return Err("Unsupported refactor preview kind.".into());
+  }
+
+  if current_path.is_dir() {
+    return Ok(RefactorPreview {
+      title: "Rename preview".into(),
+      summary: "Directory rename affects child paths. Detailed per-note rewrite preview is not available yet."
+        .into(),
+      items: vec![RefactorPreviewItem {
+        path: payload.path,
+        action: "rename-directory".into(),
+      }],
+    });
+  }
+
+  if !is_markdown_file(&current_path) {
+    return Ok(RefactorPreview {
+      title: "Rename preview".into(),
+      summary: "Non-markdown rename does not trigger link rewrites.".into(),
+      items: vec![RefactorPreviewItem {
+        path: payload.path,
+        action: "rename-file".into(),
+      }],
+    });
+  }
+
+  let target_name = payload
+    .target_name
+    .ok_or_else(|| "Rename preview requires the target name.".to_string())?;
+  let old_title = note_title_from_path(&current_path);
+  let new_title = target_name.trim_end_matches(".md");
+  let mut items = vec![RefactorPreviewItem {
+    path: payload.path.clone(),
+    action: "rename-note".into(),
+  }];
+
+  let entries = MetadataStore::new(app).list_note_metadata_index(root)?;
+  for entry in entries {
+    if entry.path == payload.path {
+      continue;
+    }
+    let note_path = resolve_note_path(root, &entry.path)?;
+    let content = fs::read_to_string(&note_path).map_err(|error| error.to_string())?;
+    let parsed = parse_document(&content);
+    if note_reference_matches(&old_title, &parsed.body, &parsed.frontmatter) {
+      items.push(RefactorPreviewItem {
+        path: entry.path,
+        action: "rewrite-links".into(),
+      });
+    }
+  }
+
+  Ok(RefactorPreview {
+    title: "Rename preview".into(),
+    summary: format!(
+      "Rename [[{}]] → [[{}]]. {} note(s) will be updated.",
+      old_title,
+      new_title,
+      items.len()
+    ),
+    items,
+  })
 }
 
 fn collect_tree(root: &Path, current_dir: &Path) -> Result<Vec<TreeNode>, String> {
@@ -1553,7 +1744,8 @@ fn start_vault_watch(
   let root = ensure_vault_root(&vault_root)?;
   let app_handle = app.clone();
   let watch_root = root.clone();
-  let mut watcher = notify::recommended_watcher(move |result| {
+  let mut watcher = notify::recommended_watcher(
+    move |result: Result<notify::Event, notify::Error>| {
     let event = match result {
       Ok(value) => value,
       Err(error) => {
@@ -1591,7 +1783,8 @@ fn start_vault_watch(
       paths,
       Some(watcher_event_kind_label(&event.kind).into()),
     );
-  })
+    },
+  )
   .map_err(|error| error.to_string())?;
 
   watcher
@@ -1683,6 +1876,16 @@ fn refresh_metadata_graph(
 ) -> Result<MetadataGraphSummary, String> {
   let root = ensure_vault_root(&vault_root)?;
   refresh_metadata_graph_snapshot(&app, &root)
+}
+
+#[tauri::command]
+fn preview_refactor(
+  app: tauri::AppHandle,
+  vault_root: String,
+  payload: RefactorPreviewPayload,
+) -> Result<RefactorPreview, String> {
+  let root = ensure_vault_root(&vault_root)?;
+  build_refactor_preview(&app, &root, payload)
 }
 
 #[tauri::command]
@@ -2207,6 +2410,16 @@ fn rename_entry(
     &current_path,
     validate_entry_name(&payload.new_name)?,
   );
+  let old_title = if current_path.is_file() && is_markdown_file(&current_path) {
+    Some(note_title_from_path(&current_path))
+  } else {
+    None
+  };
+  let new_title = if current_path.is_file() && is_markdown_file(&current_path) {
+    Some(entry_name.trim_end_matches(".md").to_string())
+  } else {
+    None
+  };
   let target_path = parent.join(entry_name);
 
   if target_path.exists() {
@@ -2224,6 +2437,23 @@ fn rename_entry(
     vec![old_relative_path, new_relative_path.clone()],
     Some("Entry renamed.".into()),
   );
+
+  if let (Some(old_title), Some(new_title)) = (old_title, new_title) {
+    if old_title != new_title {
+      let entries = MetadataStore::new(&app).list_note_metadata_index(&root)?;
+      for entry in entries {
+        if entry.path == new_relative_path {
+          continue;
+        }
+        let note_path = resolve_note_path(&root, &entry.path)?;
+        let content = fs::read_to_string(&note_path).map_err(|error| error.to_string())?;
+        if let Some(updated) = rewrite_wikilink_targets(&content, &old_title, &new_title) {
+          write_atomic_file(&note_path, &updated)?;
+          MetadataStore::new(&app).upsert_note(&root, &note_path)?;
+        }
+      }
+    }
+  }
 
   Ok(CreatedPath {
     path: new_relative_path,
@@ -2342,6 +2572,7 @@ pub fn run() {
       start_vault_watch,
       stop_vault_watch,
       refresh_metadata_graph,
+      preview_refactor,
       read_note,
       open_note_workflow,
       list_note_metadata_index,

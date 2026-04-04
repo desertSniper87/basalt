@@ -266,14 +266,14 @@
   Effort: L
   Blocks: Rename/Move Commands, Conflict Handling, Task Queue
 
-- [ ] **Add dry-run refactor preview mode**
+- [x] **Add dry-run refactor preview mode**
   Description: Compute and present the affected notes/files list before multi-file rename or refactor workflows commit any disk writes
   Area: backend
   Priority: P1
   Effort: M
   Blocks: Refactor Service, Conflict Review Panel
 
-- [ ] **Update all `[[wikilink]]` references on note rename**
+- [x] **Update all `[[wikilink]]` references on note rename**
   Description: When a note is renamed, scan all vault files and rewrite matching `[[old-name]]` → `[[new-name]]`
   Area: backend
   Priority: P1
