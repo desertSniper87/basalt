@@ -300,6 +300,16 @@ struct RefreshCoordinatorState {
 enum VaultJobKind {
   WorkspaceRefresh,
   MetadataGraphRefresh,
+  RefactorRename,
+  RefactorMove,
+  RefactorDelete,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum VaultJobPriority {
+  Interactive,
+  Background,
 }
 
 #[derive(Clone, Serialize)]
@@ -309,6 +319,7 @@ enum VaultJobStatus {
   Running,
   Completed,
   Failed,
+  Cancelled,
 }
 
 #[derive(Clone, Serialize)]
@@ -316,8 +327,10 @@ enum VaultJobStatus {
 struct VaultJobRecord {
   id: u64,
   kind: VaultJobKind,
+  priority: VaultJobPriority,
   vault_root: String,
   status: VaultJobStatus,
+  cancellation_requested: bool,
   created_at_ms: i64,
   started_at_ms: Option<i64>,
   finished_at_ms: Option<i64>,
@@ -328,6 +341,22 @@ struct VaultJobRecord {
 #[serde(rename_all = "camelCase")]
 struct VaultJobQueueStatus {
   jobs: Vec<VaultJobRecord>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CancelVaultJobPayload {
+  job_id: u64,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EnqueueRefactorJobPayload {
+  kind: String,
+  path: String,
+  target_name: Option<String>,
+  target_parent_path: Option<String>,
+  priority: Option<String>,
 }
 
 #[derive(Default)]
@@ -377,6 +406,7 @@ struct RefactorService<'a> {
   app: &'a tauri::AppHandle,
   root: &'a Path,
   frontmatter: FrontmatterMutationService<'a>,
+  job_id: Option<u64>,
 }
 
 struct MetadataStore<'a> {
@@ -471,7 +501,22 @@ impl<'a> RefactorService<'a> {
       app,
       root,
       frontmatter: FrontmatterMutationService::new(root),
+      job_id: None,
     }
+  }
+
+  fn with_job_id(mut self, job_id: u64) -> Self {
+    self.job_id = Some(job_id);
+    self
+  }
+
+  fn ensure_not_cancelled(&self) -> Result<(), String> {
+    if let Some(job_id) = self.job_id {
+      if is_job_cancelled(self.app, job_id) {
+        return Err("Job cancelled.".into());
+      }
+    }
+    Ok(())
   }
 
   fn preview(&self, payload: RefactorPreviewPayload) -> Result<RefactorPreview, String> {
@@ -479,6 +524,7 @@ impl<'a> RefactorService<'a> {
   }
 
   fn rename_entry(&self, payload: RenameEntryPayload) -> Result<CreatedPath, String> {
+    self.ensure_not_cancelled()?;
     let current_path = resolve_existing_path(self.root, &payload.path)?;
 
     if current_path == self.root {
@@ -513,6 +559,7 @@ impl<'a> RefactorService<'a> {
 
     if target_path.is_dir() {
       self.frontmatter.rewrite_directory_descendant_parents(&target_path)?;
+      self.ensure_not_cancelled()?;
     }
 
     let new_relative_path = relative_vault_path(self.root, &target_path)?;
@@ -535,6 +582,7 @@ impl<'a> RefactorService<'a> {
       if old_title != new_title {
         let entries = MetadataStore::new(self.app).list_note_metadata_index(self.root)?;
         for entry in entries {
+          self.ensure_not_cancelled()?;
           if entry.path == new_relative_path {
             continue;
           }
@@ -554,6 +602,7 @@ impl<'a> RefactorService<'a> {
   }
 
   fn move_entry(&self, payload: MoveEntryPayload) -> Result<CreatedPath, String> {
+    self.ensure_not_cancelled()?;
     let current_path = resolve_existing_path(self.root, &payload.path)?;
 
     if current_path == self.root {
@@ -582,6 +631,7 @@ impl<'a> RefactorService<'a> {
       self.frontmatter.rewrite_note_parent(&target_path, &target_parent)?;
     } else if target_path.is_dir() {
       self.frontmatter.rewrite_directory_descendant_parents(&target_path)?;
+      self.ensure_not_cancelled()?;
     }
 
     let new_relative_path = relative_vault_path(self.root, &target_path)?;
@@ -606,6 +656,7 @@ impl<'a> RefactorService<'a> {
   }
 
   fn delete_entry(&self, payload: DeleteEntryPayload) -> Result<DeletedPath, String> {
+    self.ensure_not_cancelled()?;
     let current_path = resolve_existing_path(self.root, &payload.path)?;
 
     if current_path == self.root {
@@ -1216,14 +1267,22 @@ fn current_time_ms() -> i64 {
   MetadataStore::current_time_ms().unwrap_or(0)
 }
 
+fn parse_job_priority(value: Option<&str>) -> VaultJobPriority {
+  match value.map(|priority| priority.trim().to_ascii_lowercase()) {
+    Some(priority) if priority == "background" => VaultJobPriority::Background,
+    _ => VaultJobPriority::Interactive,
+  }
+}
+
 fn enqueue_vault_job<F>(
   app: &tauri::AppHandle,
   vault_root: &Path,
   kind: VaultJobKind,
+  priority: VaultJobPriority,
   work: F,
 ) -> Result<u64, String>
 where
-  F: FnOnce(tauri::AppHandle, String) -> Result<(), String> + Send + 'static,
+  F: FnOnce(tauri::AppHandle, String, u64) -> Result<(), String> + Send + 'static,
 {
   let state = app.state::<JobQueueState>();
   let job_id = {
@@ -1239,8 +1298,10 @@ where
   let record = VaultJobRecord {
     id: job_id,
     kind: kind.clone(),
+    priority,
     vault_root: vault_root_string.clone(),
     status: VaultJobStatus::Queued,
+    cancellation_requested: false,
     created_at_ms: current_time_ms(),
     started_at_ms: None,
     finished_at_ms: None,
@@ -1263,25 +1324,36 @@ where
   std::thread::spawn(move || {
     if let Ok(mut locked) = jobs.lock() {
       if let Some(job) = locked.iter_mut().find(|job| job.id == job_id) {
+        if job.cancellation_requested {
+          job.status = VaultJobStatus::Cancelled;
+          job.finished_at_ms = Some(current_time_ms());
+          job.message = Some("Cancelled before start".into());
+          return;
+        }
         job.status = VaultJobStatus::Running;
         job.started_at_ms = Some(current_time_ms());
         job.message = Some("Running".into());
       }
     }
 
-    let result = work(app_handle, vault_root_string.clone());
+    let result = work(app_handle, vault_root_string.clone(), job_id);
 
     if let Ok(mut locked) = jobs.lock() {
       if let Some(job) = locked.iter_mut().find(|job| job.id == job_id) {
         job.finished_at_ms = Some(current_time_ms());
-        match result {
-          Ok(()) => {
-            job.status = VaultJobStatus::Completed;
-            job.message = Some("Completed".into());
-          }
-          Err(error) => {
-            job.status = VaultJobStatus::Failed;
-            job.message = Some(error);
+        if job.cancellation_requested {
+          job.status = VaultJobStatus::Cancelled;
+          job.message = Some("Cancelled".into());
+        } else {
+          match result {
+            Ok(()) => {
+              job.status = VaultJobStatus::Completed;
+              job.message = Some("Completed".into());
+            }
+            Err(error) => {
+              job.status = VaultJobStatus::Failed;
+              job.message = Some(error);
+            }
           }
         }
       }
@@ -1289,6 +1361,19 @@ where
   });
 
   Ok(job_id)
+}
+
+fn is_job_cancelled(app: &tauri::AppHandle, job_id: u64) -> bool {
+  let state = app.state::<JobQueueState>();
+  let result = match state.jobs.lock() {
+    Ok(jobs) => jobs
+      .iter()
+      .find(|job| job.id == job_id)
+      .map(|job| job.cancellation_requested)
+      .unwrap_or(false),
+    Err(_) => false,
+  };
+  result
 }
 
 fn schedule_batched_refresh(
@@ -2694,9 +2779,16 @@ fn refresh_metadata_graph(
     &app,
     &root,
     VaultJobKind::MetadataGraphRefresh,
-    move |app_handle, queued_root| {
+    VaultJobPriority::Background,
+    move |app_handle, queued_root, job_id| {
+      if is_job_cancelled(&app_handle, job_id) {
+        return Ok(());
+      }
       let resolved_root = ensure_vault_root(&queued_root)?;
       let summary = refresh_metadata_graph_snapshot(&app_handle, &resolved_root)?;
+      if is_job_cancelled(&app_handle, job_id) {
+        return Ok(());
+      }
       emit_domain_event(
         &app_handle,
         "IndexRefreshCompleted",
@@ -2739,6 +2831,59 @@ fn preview_refactor(
 ) -> Result<RefactorPreview, String> {
   let root = ensure_vault_root(&vault_root)?;
   RefactorService::new(&app, &root).preview(payload)
+}
+
+#[tauri::command]
+fn enqueue_refactor_job(
+  app: tauri::AppHandle,
+  vault_root: String,
+  payload: EnqueueRefactorJobPayload,
+) -> Result<u64, String> {
+  let root = ensure_vault_root(&vault_root)?;
+  let priority = parse_job_priority(payload.priority.as_deref());
+
+  let (job_kind, work_kind) = match payload.kind.as_str() {
+    "rename" => (VaultJobKind::RefactorRename, "rename"),
+    "move" => (VaultJobKind::RefactorMove, "move"),
+    "delete" => (VaultJobKind::RefactorDelete, "delete"),
+    _ => return Err("Unsupported refactor job kind.".into()),
+  };
+
+  enqueue_vault_job(&app, &root, job_kind, priority, move |app_handle, queued_root, job_id| {
+    let resolved_root = ensure_vault_root(&queued_root)?;
+    let service = RefactorService::new(&app_handle, &resolved_root).with_job_id(job_id);
+
+    match work_kind {
+      "rename" => {
+        let new_name = payload
+          .target_name
+          .clone()
+          .ok_or_else(|| "Rename job requires the target name.".to_string())?;
+        service.rename_entry(RenameEntryPayload {
+          path: payload.path.clone(),
+          new_name,
+        })?;
+      }
+      "move" => {
+        let target_parent_path = payload
+          .target_parent_path
+          .clone()
+          .ok_or_else(|| "Move job requires the target parent path.".to_string())?;
+        service.move_entry(MoveEntryPayload {
+          path: payload.path.clone(),
+          target_parent_path,
+        })?;
+      }
+      "delete" => {
+        service.delete_entry(DeleteEntryPayload {
+          path: payload.path.clone(),
+        })?;
+      }
+      _ => return Err("Unsupported refactor job kind.".into()),
+    }
+
+    Ok(())
+  })
 }
 
 #[tauri::command]
@@ -2894,8 +3039,15 @@ fn start_workspace_refresh(
     &app,
     &root,
     VaultJobKind::WorkspaceRefresh,
-    move |app_handle, queued_root| {
+    VaultJobPriority::Interactive,
+    move |app_handle, queued_root, job_id| {
+      if is_job_cancelled(&app_handle, job_id) {
+        return Ok(());
+      }
       let hydration = startup_hydrate(app_handle.clone(), queued_root)?;
+      if is_job_cancelled(&app_handle, job_id) {
+        return Ok(());
+      }
       let _ = app_handle.emit(
         "vault://hydration-event",
         ProgressiveHydration {
@@ -2920,6 +3072,38 @@ fn get_job_queue_status(
     .map_err(|_| "Job queue state lock poisoned.".to_string())?
     .clone();
   Ok(VaultJobQueueStatus { jobs })
+}
+
+#[tauri::command]
+fn cancel_vault_job(
+  state: State<'_, JobQueueState>,
+  payload: CancelVaultJobPayload,
+) -> Result<(), String> {
+  let mut jobs = state
+    .jobs
+    .lock()
+    .map_err(|_| "Job queue state lock poisoned.".to_string())?;
+  let Some(job) = jobs.iter_mut().find(|job| job.id == payload.job_id) else {
+    return Err("Job not found.".into());
+  };
+
+  if matches!(
+    job.status,
+    VaultJobStatus::Completed | VaultJobStatus::Failed | VaultJobStatus::Cancelled
+  ) {
+    return Ok(());
+  }
+
+  job.cancellation_requested = true;
+  job.message = Some("Cancellation requested".into());
+
+  if matches!(job.status, VaultJobStatus::Queued) {
+    job.status = VaultJobStatus::Cancelled;
+    job.finished_at_ms = Some(current_time_ms());
+    job.message = Some("Cancelled before start".into());
+  }
+
+  Ok(())
 }
 
 #[tauri::command]
@@ -3352,12 +3536,14 @@ pub fn run() {
       start_progressive_hydration,
       start_workspace_refresh,
       get_job_queue_status,
+      cancel_vault_job,
       list_directory_tree,
       start_vault_watch,
       stop_vault_watch,
       refresh_metadata_graph,
       resolve_note_links,
       preview_refactor,
+      enqueue_refactor_job,
       read_note,
       open_note_workflow,
       list_note_metadata_index,

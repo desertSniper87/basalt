@@ -291,8 +291,8 @@
   Priority: P1
   Effort: S
 
-- [ ] **Build Rust task queue for long-running vault jobs**
-  Description: Route bulk rename, move, reindex, and backlink rewrite work through a queue with interactive vs background priority, cancellation checkpoints, and structured error reporting
+- [x] **Build Rust task queue for long-running vault jobs**
+  Description: The backend now exposes a queue-backed job system with persisted job records, interactive vs background priority, cancellation requests, and status/error reporting, and routes workspace refresh, metadata graph rebuild, and queued refactor rename/move/delete workflows through it
   Area: backend
   Priority: P1
   Effort: L
