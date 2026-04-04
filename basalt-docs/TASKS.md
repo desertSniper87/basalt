@@ -304,15 +304,15 @@
 
 ### Discovery
 
-- [ ] **Build SearchService**
-  Description: Maintain an incremental retrieval-focused full-text index for note titles and content, handling create, update, rename, delete, and frontmatter-only changes without owning structural resolution
+- [x] **Build SearchService**
+  Description: The backend now maintains an incremental persistent search document index for note titles, aliases, and content, updates it through create/save/rename/delete flows, and exposes a `search_notes` command for retrieval without owning link resolution
   Area: backend
   Priority: P1
   Effort: L
   Blocks: Search UI
 
-- [ ] **Add batched write-through graph and search updates**
-  Description: Use immediate in-memory refresh with debounced persistence/batching so save and refactor workflows feel instant without thrashing the graph or retrieval index on large vaults
+- [x] **Add batched write-through graph and search updates**
+  Description: Workflow mutations now persist note/search updates immediately and coalesce post-write graph refresh work through a debounced per-vault coordinator so save, create, rename, move, and delete flows do not trigger repeated eager rebuilds
   Area: backend
   Priority: P1
   Effort: M

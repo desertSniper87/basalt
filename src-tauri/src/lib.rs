@@ -9,7 +9,7 @@ use std::{
   fs,
   io::Write,
   path::{Component, Path, PathBuf},
-  sync::Mutex,
+  sync::{Arc, Mutex},
   time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{Emitter, Manager, State};
@@ -161,6 +161,22 @@ struct NoteMetadataIndexEntry {
   sibling: Option<String>,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchResultEntry {
+  path: String,
+  title: String,
+  alias: Option<String>,
+  snippet: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchNotesPayload {
+  query: String,
+  limit: Option<usize>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DataviewQueryResult {
@@ -252,6 +268,11 @@ struct MetadataGraphSnapshot {
 #[derive(Default)]
 struct MetadataGraphState {
   snapshot: Mutex<MetadataGraphSnapshot>,
+}
+
+#[derive(Default)]
+struct RefreshCoordinatorState {
+  generations: Arc<Mutex<HashMap<String, u64>>>,
 }
 
 #[derive(Serialize)]
@@ -446,6 +467,19 @@ impl<'a> MetadataStore<'a> {
           search_revision INTEGER NOT NULL DEFAULT 0,
           PRIMARY KEY (vault_root, relative_path)
         );
+
+        CREATE TABLE IF NOT EXISTS search_documents (
+          vault_root TEXT NOT NULL,
+          relative_path TEXT NOT NULL,
+          title TEXT NOT NULL,
+          alias TEXT,
+          content TEXT NOT NULL,
+          updated_at_ms INTEGER NOT NULL,
+          PRIMARY KEY (vault_root, relative_path)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_search_documents_vault_root
+          ON search_documents (vault_root);
         ",
       )
       .map_err(|error| error.to_string())?;
@@ -577,6 +611,29 @@ impl<'a> MetadataStore<'a> {
         ],
       )
       .map_err(|error| error.to_string())?;
+
+    connection
+      .execute(
+        "
+        INSERT INTO search_documents (
+          vault_root, relative_path, title, alias, content, updated_at_ms
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        ON CONFLICT(vault_root, relative_path) DO UPDATE SET
+          title = excluded.title,
+          alias = excluded.alias,
+          content = excluded.content,
+          updated_at_ms = excluded.updated_at_ms
+        ",
+        params![
+          vault_root.to_string_lossy().to_string(),
+          relative_path,
+          indexed_frontmatter.title,
+          indexed_frontmatter.alias,
+          content,
+          last_indexed_ms
+        ],
+      )
+      .map_err(|error| error.to_string())?;
     Ok(())
   }
 
@@ -596,7 +653,89 @@ impl<'a> MetadataStore<'a> {
         ],
       )
       .map_err(|error| error.to_string())?;
+    connection
+      .execute(
+        "
+        DELETE FROM search_documents
+        WHERE vault_root = ?1
+          AND (relative_path = ?2 OR relative_path LIKE ?3)
+        ",
+        params![
+          vault_root.to_string_lossy().to_string(),
+          relative_path,
+          format!("{}/%", relative_path.trim_end_matches('/'))
+        ],
+      )
+      .map_err(|error| error.to_string())?;
     Ok(())
+  }
+
+  fn search_notes(
+    &self,
+    vault_root: &Path,
+    query: &str,
+    limit: usize,
+  ) -> Result<Vec<SearchResultEntry>, String> {
+    let normalized_query = query.trim().to_lowercase();
+    if normalized_query.is_empty() {
+      return Ok(Vec::new());
+    }
+
+    let like_pattern = format!("%{}%", normalized_query);
+    let connection = self.connection()?;
+    let mut statement = connection
+      .prepare(
+        "
+        SELECT relative_path, title, alias, content
+        FROM search_documents
+        WHERE vault_root = ?1
+          AND (
+            lower(title) LIKE ?2
+            OR lower(COALESCE(alias, '')) LIKE ?2
+            OR lower(content) LIKE ?2
+          )
+        ",
+      )
+      .map_err(|error| error.to_string())?;
+
+    let rows = statement
+      .query_map(
+        params![vault_root.to_string_lossy().to_string(), like_pattern],
+        |row| {
+          Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, String>(3)?,
+          ))
+        },
+      )
+      .map_err(|error| error.to_string())?;
+
+    let mut results = Vec::new();
+    for row in rows {
+      let (path, title, alias, content) = row.map_err(|error| error.to_string())?;
+      let score = score_search_match(&title, alias.as_deref(), &content, &normalized_query);
+      if score < 0 {
+        continue;
+      }
+      results.push((score, SearchResultEntry {
+        path,
+        title,
+        alias,
+        snippet: build_search_snippet(&content, &normalized_query),
+      }));
+    }
+
+    results.sort_by(|left, right| {
+      right
+        .0
+        .cmp(&left.0)
+        .then_with(|| left.1.title.to_lowercase().cmp(&right.1.title.to_lowercase()))
+    });
+    results.truncate(limit);
+
+    Ok(results.into_iter().map(|(_, entry)| entry).collect())
   }
 
   fn rename_entry(
@@ -830,6 +969,66 @@ fn emit_domain_event(
       message,
     },
   );
+}
+
+fn schedule_batched_refresh(
+  app: &tauri::AppHandle,
+  vault_root: &Path,
+  touched_paths: Vec<String>,
+  reason: &'static str,
+) {
+  let state = app.state::<RefreshCoordinatorState>();
+  let vault_key = vault_root.to_string_lossy().to_string();
+  let generation = {
+    let mut generations = match state.generations.lock() {
+      Ok(value) => value,
+      Err(_) => return,
+    };
+    let next_generation = generations.get(&vault_key).copied().unwrap_or(0) + 1;
+    generations.insert(vault_key.clone(), next_generation);
+    next_generation
+  };
+
+  let app_handle = app.clone();
+  let generations = Arc::clone(&state.generations);
+
+  std::thread::spawn(move || {
+    std::thread::sleep(std::time::Duration::from_millis(250));
+
+    let should_run = match generations.lock() {
+      Ok(locked) => locked.get(&vault_key).copied() == Some(generation),
+      Err(_) => false,
+    };
+    if !should_run {
+      return;
+    }
+
+    let root = match ensure_vault_root(&vault_key) {
+      Ok(value) => value,
+      Err(error) => {
+        log::warn!("batched refresh root resolution failed: {}", error);
+        return;
+      }
+    };
+
+    match refresh_metadata_graph_snapshot(&app_handle, &root) {
+      Ok(summary) => {
+        emit_domain_event(
+          &app_handle,
+          "IndexRefreshCompleted",
+          "job",
+          touched_paths,
+          Some(format!(
+            "{}; graph notes={}, links={}",
+            reason, summary.note_count, summary.link_count
+          )),
+        );
+      }
+      Err(error) => {
+        log::warn!("batched metadata graph refresh failed: {}", error);
+      }
+    }
+  });
 }
 
 fn startup_sync_summary(
@@ -1173,6 +1372,63 @@ fn collect_markdown_descendants(path: &Path) -> Result<Vec<PathBuf>, String> {
 
 fn content_hash(content: &str) -> String {
   blake3::hash(content.as_bytes()).to_hex().to_string()
+}
+
+fn score_search_match(
+  title: &str,
+  alias: Option<&str>,
+  content: &str,
+  normalized_query: &str,
+) -> i32 {
+  let title_lower = title.to_lowercase();
+  if title_lower == normalized_query {
+    return 500;
+  }
+  if title_lower.starts_with(normalized_query) {
+    return 420;
+  }
+  if title_lower.contains(normalized_query) {
+    return 320;
+  }
+
+  if let Some(alias_value) = alias {
+    let alias_lower = alias_value.to_lowercase();
+    if alias_lower == normalized_query {
+      return 280;
+    }
+    if alias_lower.starts_with(normalized_query) {
+      return 220;
+    }
+    if alias_lower.contains(normalized_query) {
+      return 180;
+    }
+  }
+
+  let content_lower = content.to_lowercase();
+  if content_lower.contains(normalized_query) {
+    return 100;
+  }
+
+  -1
+}
+
+fn build_search_snippet(content: &str, normalized_query: &str) -> String {
+  let collapsed = content.replace('\n', " ");
+  let collapsed = collapsed.split_whitespace().collect::<Vec<_>>().join(" ");
+  if collapsed.is_empty() {
+    return "Empty note".into();
+  }
+
+  let lowered = collapsed.to_lowercase();
+  if lowered.contains(normalized_query) {
+    let snippet = collapsed.chars().take(180).collect::<String>();
+    if snippet.len() < collapsed.len() {
+      return format!("{}...", snippet.trim_end());
+    }
+    return snippet;
+  }
+
+  collapsed.chars().take(140).collect()
 }
 
 fn validate_entry_name(name: &str) -> Result<String, String> {
@@ -2017,6 +2273,26 @@ fn list_note_metadata_index(
 }
 
 #[tauri::command]
+fn search_notes(
+  app: tauri::AppHandle,
+  vault_root: String,
+  payload: SearchNotesPayload,
+) -> Result<Vec<SearchResultEntry>, String> {
+  let started_at = Instant::now();
+  let root = ensure_vault_root(&vault_root)?;
+  let limit = payload.limit.unwrap_or(20).clamp(1, 100);
+  let results = MetadataStore::new(&app).search_notes(&root, &payload.query, limit)?;
+  log::info!(
+    "search_notes root={} query_len={} results={} elapsed_ms={}",
+    root.display(),
+    payload.query.len(),
+    results.len(),
+    started_at.elapsed().as_millis()
+  );
+  Ok(results)
+}
+
+#[tauri::command]
 fn startup_hydrate(
   app: tauri::AppHandle,
   vault_root: String,
@@ -2223,6 +2499,12 @@ fn write_note(
     vec![relative_path.clone()],
     Some("Note content saved to disk.".into()),
   );
+  schedule_batched_refresh(
+    &app,
+    &root,
+    vec![relative_path.clone()],
+    "Batched write-through refresh settled after note save.",
+  );
 
   Ok(NoteDocument {
     path: relative_path,
@@ -2322,6 +2604,12 @@ fn create_note(
     "workflow",
     vec![relative_path.clone()],
     Some("New note created.".into()),
+  );
+  schedule_batched_refresh(
+    &app,
+    &root,
+    vec![relative_path.clone()],
+    "Batched write-through refresh settled after note creation.",
   );
 
   Ok(CreatedPath {
@@ -2465,6 +2753,12 @@ fn create_folder(
     vec![relative_path.clone()],
     Some("New folder created.".into()),
   );
+  schedule_batched_refresh(
+    &app,
+    &root,
+    vec![relative_path.clone()],
+    "Batched write-through refresh settled after folder creation.",
+  );
 
   Ok(CreatedPath {
     path: relative_path,
@@ -2523,6 +2817,12 @@ fn rename_entry(
     "workflow",
     vec![old_relative_path, new_relative_path.clone()],
     Some("Entry renamed.".into()),
+  );
+  schedule_batched_refresh(
+    &app,
+    &root,
+    vec![new_relative_path.clone()],
+    "Batched write-through refresh settled after rename.",
   );
 
   if let (Some(old_title), Some(new_title)) = (old_title, new_title) {
@@ -2594,6 +2894,12 @@ fn move_entry(
     vec![old_relative_path, new_relative_path.clone()],
     Some("Entry moved.".into()),
   );
+  schedule_batched_refresh(
+    &app,
+    &root,
+    vec![new_relative_path.clone()],
+    "Batched write-through refresh settled after move.",
+  );
 
   Ok(CreatedPath {
     path: new_relative_path,
@@ -2629,6 +2935,12 @@ fn delete_entry(
     vec![deleted_path.clone()],
     Some("Entry deleted.".into()),
   );
+  schedule_batched_refresh(
+    &app,
+    &root,
+    vec![deleted_path.clone()],
+    "Batched write-through refresh settled after delete.",
+  );
 
   Ok(DeletedPath { deleted_path })
 }
@@ -2640,6 +2952,7 @@ pub fn run() {
       current: Mutex::new(None),
     })
     .manage(MetadataGraphState::default())
+    .manage(RefreshCoordinatorState::default())
     .plugin(tauri_plugin_dialog::init())
     .plugin(tauri_plugin_store::Builder::default().build())
     .setup(|app| {
@@ -2665,6 +2978,7 @@ pub fn run() {
       read_note,
       open_note_workflow,
       list_note_metadata_index,
+      search_notes,
       execute_dataview_query,
       write_note,
       save_note_workflow,
