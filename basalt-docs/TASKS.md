@@ -279,8 +279,8 @@
   Priority: P1
   Effort: L
 
-- [ ] **Update all frontmatter `parent`/`sibling` references on rename or move**
-  Description: When a note is renamed or moved, update any other note's frontmatter that references it
+- [x] **Update all frontmatter `parent`/`sibling` references on rename or move**
+  Description: Note renames now rewrite matching frontmatter wikilinks across the vault, and directory rename/move workflows now resync descendant notes' derived `parent` frontmatter to match the new folder structure
   Area: backend
   Priority: P1
   Effort: M

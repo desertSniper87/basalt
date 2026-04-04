@@ -319,7 +319,7 @@ impl<'a> FrontmatterMutationService<'a> {
     )
   }
 
-  fn rewrite_note_parent(&self, note_path: &Path, target_parent: &Path) -> Result<(), String> {
+  fn rewrite_note_parent(&self, note_path: &Path, target_parent: &Path) -> Result<bool, String> {
     let content = fs::read_to_string(note_path).map_err(|error| error.to_string())?;
     let (frontmatter, body) = split_frontmatter(&content);
     let mut lines = frontmatter.unwrap_or_default();
@@ -333,7 +333,34 @@ impl<'a> FrontmatterMutationService<'a> {
       format!("---\n{}\n---\n{}", lines.join("\n"), body)
     };
 
-    fs::write(note_path, next_content).map_err(|error| error.to_string())
+    if next_content == content {
+      return Ok(false);
+    }
+
+    write_atomic_file(note_path, &next_content)?;
+    Ok(true)
+  }
+
+  fn rewrite_note_parent_from_containing_folder(&self, note_path: &Path) -> Result<bool, String> {
+    let target_parent = note_path
+      .parent()
+      .ok_or_else(|| "Unable to resolve the note parent directory.".to_string())?;
+    self.rewrite_note_parent(note_path, target_parent)
+  }
+
+  fn rewrite_directory_descendant_parents(
+    &self,
+    directory_path: &Path,
+  ) -> Result<Vec<PathBuf>, String> {
+    let mut rewritten_paths = Vec::new();
+
+    for note_path in collect_markdown_descendants(directory_path)? {
+      if self.rewrite_note_parent_from_containing_folder(&note_path)? {
+        rewritten_paths.push(note_path);
+      }
+    }
+
+    Ok(rewritten_paths)
   }
 
   fn desired_parent_value(&self, parent_dir: &Path) -> Option<String> {
@@ -1116,6 +1143,34 @@ fn rewrite_wikilink_targets(
   }
 }
 
+fn collect_markdown_descendants(path: &Path) -> Result<Vec<PathBuf>, String> {
+  if path.is_file() {
+    return Ok(if is_markdown_file(path) {
+      vec![path.to_path_buf()]
+    } else {
+      Vec::new()
+    });
+  }
+
+  let mut notes = Vec::new();
+  for entry in fs::read_dir(path).map_err(|error| error.to_string())? {
+    let entry = entry.map_err(|error| error.to_string())?;
+    let entry_path = entry.path();
+    let metadata = entry.metadata().map_err(|error| error.to_string())?;
+
+    if metadata.is_dir() {
+      notes.extend(collect_markdown_descendants(&entry_path)?);
+      continue;
+    }
+
+    if metadata.is_file() && is_markdown_file(&entry_path) {
+      notes.push(entry_path);
+    }
+  }
+
+  Ok(notes)
+}
+
 fn content_hash(content: &str) -> String {
   blake3::hash(content.as_bytes()).to_hex().to_string()
 }
@@ -1544,18 +1599,35 @@ fn build_refactor_preview(
   let current_path = resolve_existing_path(root, &payload.path)?;
 
   if payload.kind == "move" {
-    let action = if current_path.is_dir() {
-      "move-directory"
-    } else {
-      "move-note"
-    };
+    let mut items = vec![RefactorPreviewItem {
+      path: payload.path.clone(),
+      action: if current_path.is_dir() {
+        "move-directory".into()
+      } else {
+        "move-note".into()
+      },
+    }];
+
+    if current_path.is_dir() {
+      for note_path in collect_markdown_descendants(&current_path)? {
+        items.push(RefactorPreviewItem {
+          path: relative_vault_path(root, &note_path)?,
+          action: "rewrite-parent-frontmatter".into(),
+        });
+      }
+    }
+
     return Ok(RefactorPreview {
       title: "Move preview".into(),
-      summary: "Move will update parent frontmatter for the selected note or folder.".into(),
-      items: vec![RefactorPreviewItem {
-        path: payload.path,
-        action: action.into(),
-      }],
+      summary: if current_path.is_dir() {
+        format!(
+          "Move will resync derived parent frontmatter for {} markdown note(s) in the moved folder.",
+          items.len().saturating_sub(1)
+        )
+      } else {
+        "Move will update parent frontmatter for the moved note.".into()
+      },
+      items,
     });
   }
 
@@ -1564,14 +1636,23 @@ fn build_refactor_preview(
   }
 
   if current_path.is_dir() {
+    let mut items = vec![RefactorPreviewItem {
+      path: payload.path.clone(),
+      action: "rename-directory".into(),
+    }];
+    for note_path in collect_markdown_descendants(&current_path)? {
+      items.push(RefactorPreviewItem {
+        path: relative_vault_path(root, &note_path)?,
+        action: "rewrite-parent-frontmatter".into(),
+      });
+    }
     return Ok(RefactorPreview {
       title: "Rename preview".into(),
-      summary: "Directory rename affects child paths. Detailed per-note rewrite preview is not available yet."
-        .into(),
-      items: vec![RefactorPreviewItem {
-        path: payload.path,
-        action: "rename-directory".into(),
-      }],
+      summary: format!(
+        "Directory rename affects child paths and will resync derived parent frontmatter for {} markdown note(s).",
+        items.len().saturating_sub(1)
+      ),
+      items,
     });
   }
 
@@ -2397,6 +2478,7 @@ fn rename_entry(
   payload: RenameEntryPayload,
 ) -> Result<CreatedPath, String> {
   let root = ensure_vault_root(&vault_root)?;
+  let frontmatter = FrontmatterMutationService::new(&root);
   let current_path = resolve_existing_path(&root, &payload.path)?;
 
   if current_path == root {
@@ -2428,6 +2510,11 @@ fn rename_entry(
 
   let old_relative_path = relative_vault_path(&root, &current_path)?;
   fs::rename(&current_path, &target_path).map_err(|error| error.to_string())?;
+
+  if target_path.is_dir() {
+    frontmatter.rewrite_directory_descendant_parents(&target_path)?;
+  }
+
   let new_relative_path = relative_vault_path(&root, &target_path)?;
   MetadataStore::new(&app).rename_entry(&root, &old_relative_path, &new_relative_path)?;
   emit_domain_event(
@@ -2494,6 +2581,8 @@ fn move_entry(
 
   if target_path.is_file() && is_markdown_file(&target_path) {
     frontmatter.rewrite_note_parent(&target_path, &target_parent)?;
+  } else if target_path.is_dir() {
+    frontmatter.rewrite_directory_descendant_parents(&target_path)?;
   }
 
   let new_relative_path = relative_vault_path(&root, &target_path)?;
