@@ -318,8 +318,8 @@
   Effort: M
   Blocks: Search Service, Metadata Graph Service, Workflow Bridge
 
-- [ ] **Build Rust-side link resolution read model**
-  Description: Resolve `[[Note Name]]`, aliases, heading references, block references, embeds, and attachment links from MetadataGraphService-owned read models so the frontend does not implement structural resolution logic
+- [x] **Build Rust-side link resolution read model**
+  Description: The backend now resolves note-side wikilinks, aliases, heading references, block references, embeds, sibling links, and attachment-style targets from the metadata graph snapshot and exposes them through a dedicated link-resolution command so the frontend no longer matches note structure directly from the tree
   Area: backend
   Priority: P1
   Effort: M

@@ -1976,6 +1976,7 @@ fn resolve_graph_link_target(
     .get(&base.trim().trim_start_matches('/').to_lowercase())
     .cloned()
     .or_else(|| snapshot.attachment_paths.get(&normalized_base).cloned());
+  let is_attachment = attachment_path.is_some() || is_attachment_target(base);
 
   ResolvedLinkTarget {
     raw: raw.to_string(),
@@ -1983,7 +1984,7 @@ fn resolve_graph_link_target(
     resolved_path: attachment_path,
     resolved_heading: None,
     resolved_block_ref: None,
-    is_attachment: attachment_path.is_some() || is_attachment_target(base),
+    is_attachment,
   }
 }
 

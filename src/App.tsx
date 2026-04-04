@@ -127,12 +127,6 @@ type DataviewBlock = {
   query: string
 }
 
-type WikilinkTarget = {
-  raw: string
-  display: string
-  resolvedPath: string | null
-}
-
 type ResolvedLinkTarget = {
   raw: string
   display: string
@@ -1048,6 +1042,11 @@ function App() {
   const [quickOpenQuery, setQuickOpenQuery] = useState('')
   const [quickOpenCatalog, setQuickOpenCatalog] = useState<QuickOpenItem[]>([])
   const [dataviewQueryResults, setDataviewQueryResults] = useState<Record<string, DataviewQueryResult>>({})
+  const [noteLinkResolution, setNoteLinkResolution] = useState<NoteLinkResolution>({
+    sibling: null,
+    wikilinks: [],
+    embeds: [],
+  })
   const [openSession, setOpenSession] = useState<OpenDocumentSession>(
     createEmptySession(),
   )
@@ -1057,11 +1056,8 @@ function App() {
   const dataviewBlocks = noteView ? extractDataviewBlocks(noteView.body) : []
   const currentNoteBody = noteView?.body ?? ''
   const currentOpenNotePath = openSession.note?.path ?? null
-  const wikilinkTargets = noteView ? extractWikilinkTargets(noteView.body, tree) : []
-  const siblingTargetPath =
-    noteView?.fields.sibling.trim()
-      ? findNotePathByTitle(tree, noteView.fields.sibling)
-      : null
+  const wikilinkTargets = noteLinkResolution.wikilinks
+  const siblingTargetPath = noteLinkResolution.sibling?.resolvedPath ?? null
   const activeBreadcrumb = breadcrumbParts(activeNotePath)
   const quickOpenItems = quickOpenCatalog.length > 0
     ? quickOpenCatalog
@@ -1953,6 +1949,38 @@ function App() {
       cancelled = true
     }
   }, [currentNoteBody, currentOpenNotePath, vaultRoot])
+
+  useEffect(() => {
+    if (!vaultRoot || !currentOpenNotePath) {
+      setNoteLinkResolution({
+        sibling: null,
+        wikilinks: [],
+        embeds: [],
+      })
+      return
+    }
+
+    let cancelled = false
+
+    void (async () => {
+      const resolution = await resolveNoteLinks(
+        vaultRoot,
+        currentOpenNotePath,
+      ).catch(() => ({
+        sibling: null,
+        wikilinks: [],
+        embeds: [],
+      }))
+
+      if (!cancelled) {
+        setNoteLinkResolution(resolution)
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [currentOpenNotePath, vaultRoot])
 
   useEffect(() => {
     if (!openSession.note || !vaultRoot) {
