@@ -10,7 +10,7 @@ use std::{
   io::Write,
   path::{Component, Path, PathBuf},
   sync::Mutex,
-  time::{SystemTime, UNIX_EPOCH},
+  time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use tauri::{Emitter, Manager, State};
 
@@ -106,6 +106,13 @@ struct JournalDraftPayload {
   disk_hash: String,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DataviewQueryPayload {
+  note_path: String,
+  query: String,
+}
+
 #[derive(Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct JournalDraftRecord {
@@ -142,6 +149,63 @@ struct MetadataEntrySnapshot {
   kind: String,
   mtime_ms: Option<i64>,
   content_hash: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NoteMetadataIndexEntry {
+  path: String,
+  title: String,
+  alias: Option<String>,
+  parent: Option<String>,
+  sibling: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DataviewQueryResult {
+  supported: bool,
+  notes: Vec<NoteMetadataIndexEntry>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StartupHydration {
+  initial_state: InitialState,
+  note_metadata_index: Vec<NoteMetadataIndexEntry>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveNoteWorkflowResult {
+  note: NoteDocument,
+  note_metadata_index: Vec<NoteMetadataIndexEntry>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProgressiveHydration {
+  readiness_tier: String,
+  hydration: StartupHydration,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DebugDiagnostics {
+  watcher_active: bool,
+  metadata_entry_count: usize,
+  metadata_note_count: usize,
+  metadata_directory_count: usize,
+  indexed_note_count: usize,
+  recoverable_draft_count: usize,
+  app_data_dir: String,
+  metadata_store_path: String,
+}
+
+enum SupportedDataviewQuery {
+  ParentThisFileLink,
+  SiblingThisFileLink,
+  AliasThisFileName,
 }
 
 #[derive(Serialize, Clone)]
@@ -239,6 +303,34 @@ impl<'a> MetadataStore<'a> {
     Ok(app_data_dir.join("metadata-store.sqlite3"))
   }
 
+  fn count_entries(&self, vault_root: &Path) -> Result<(usize, usize, usize), String> {
+    let connection = self.connection()?;
+    let mut statement = connection
+      .prepare(
+        "
+        SELECT
+          COUNT(*) as total_count,
+          SUM(CASE WHEN kind = 'note' THEN 1 ELSE 0 END) as note_count,
+          SUM(CASE WHEN kind = 'directory' THEN 1 ELSE 0 END) as directory_count
+        FROM vault_entries
+        WHERE vault_root = ?1
+        ",
+      )
+      .map_err(|error| error.to_string())?;
+
+    let result = statement
+      .query_row(params![vault_root.to_string_lossy().to_string()], |row| {
+        Ok((
+          row.get::<_, i64>(0)? as usize,
+          row.get::<_, Option<i64>>(1)?.unwrap_or(0) as usize,
+          row.get::<_, Option<i64>>(2)?.unwrap_or(0) as usize,
+        ))
+      })
+      .map_err(|error| error.to_string())?;
+
+    Ok(result)
+  }
+
   fn connection(&self) -> Result<Connection, String> {
     let db_path = self.db_path()?;
     let connection = Connection::open(db_path).map_err(|error| error.to_string())?;
@@ -256,6 +348,10 @@ impl<'a> MetadataStore<'a> {
           kind TEXT NOT NULL,
           mtime_ms INTEGER,
           content_hash TEXT,
+          title TEXT,
+          alias TEXT,
+          parent_link TEXT,
+          sibling_link TEXT,
           last_indexed_ms INTEGER NOT NULL,
           graph_revision INTEGER NOT NULL DEFAULT 0,
           search_revision INTEGER NOT NULL DEFAULT 0,
@@ -263,7 +359,44 @@ impl<'a> MetadataStore<'a> {
         );
         ",
       )
-      .map_err(|error| error.to_string())
+      .map_err(|error| error.to_string())?;
+
+    Self::ensure_column(connection, "vault_entries", "title", "TEXT")?;
+    Self::ensure_column(connection, "vault_entries", "alias", "TEXT")?;
+    Self::ensure_column(connection, "vault_entries", "parent_link", "TEXT")?;
+    Self::ensure_column(connection, "vault_entries", "sibling_link", "TEXT")
+  }
+
+  fn ensure_column(
+    connection: &Connection,
+    table: &str,
+    column: &str,
+    column_type: &str,
+  ) -> Result<(), String> {
+    let pragma = format!("PRAGMA table_info({})", table);
+    let mut statement = connection
+      .prepare(&pragma)
+      .map_err(|error| error.to_string())?;
+    let rows = statement
+      .query_map([], |row| row.get::<_, String>(1))
+      .map_err(|error| error.to_string())?;
+
+    for row in rows {
+      if row.map_err(|error| error.to_string())? == column {
+        return Ok(());
+      }
+    }
+
+    connection
+      .execute(
+        &format!(
+          "ALTER TABLE {} ADD COLUMN {} {}",
+          table, column, column_type
+        ),
+        [],
+      )
+      .map_err(|error| error.to_string())?;
+    Ok(())
   }
 
   fn current_time_ms() -> Result<i64, String> {
@@ -299,12 +432,16 @@ impl<'a> MetadataStore<'a> {
       .execute(
         "
         INSERT INTO vault_entries (
-          vault_root, relative_path, kind, mtime_ms, content_hash, last_indexed_ms
-        ) VALUES (?1, ?2, 'directory', NULL, NULL, ?3)
+          vault_root, relative_path, kind, mtime_ms, content_hash, title, alias, parent_link, sibling_link, last_indexed_ms
+        ) VALUES (?1, ?2, 'directory', NULL, NULL, NULL, NULL, NULL, NULL, ?3)
         ON CONFLICT(vault_root, relative_path) DO UPDATE SET
           kind = excluded.kind,
           mtime_ms = excluded.mtime_ms,
           content_hash = excluded.content_hash,
+          title = excluded.title,
+          alias = excluded.alias,
+          parent_link = excluded.parent_link,
+          sibling_link = excluded.sibling_link,
           last_indexed_ms = excluded.last_indexed_ms
         ",
         params![vault_root.to_string_lossy().to_string(), relative_path, last_indexed_ms],
@@ -318,6 +455,7 @@ impl<'a> MetadataStore<'a> {
     let relative_path = relative_vault_path(vault_root, note_path)?;
     let content = fs::read_to_string(note_path).map_err(|error| error.to_string())?;
     let content_hash = content_hash(&content);
+    let indexed_frontmatter = extract_indexed_frontmatter(&content, note_path);
     let mtime_ms = Self::file_mtime_ms(note_path)?;
     let last_indexed_ms = Self::current_time_ms()?;
 
@@ -325,12 +463,16 @@ impl<'a> MetadataStore<'a> {
       .execute(
         "
         INSERT INTO vault_entries (
-          vault_root, relative_path, kind, mtime_ms, content_hash, last_indexed_ms
-        ) VALUES (?1, ?2, 'note', ?3, ?4, ?5)
+          vault_root, relative_path, kind, mtime_ms, content_hash, title, alias, parent_link, sibling_link, last_indexed_ms
+        ) VALUES (?1, ?2, 'note', ?3, ?4, ?5, ?6, ?7, ?8, ?9)
         ON CONFLICT(vault_root, relative_path) DO UPDATE SET
           kind = excluded.kind,
           mtime_ms = excluded.mtime_ms,
           content_hash = excluded.content_hash,
+          title = excluded.title,
+          alias = excluded.alias,
+          parent_link = excluded.parent_link,
+          sibling_link = excluded.sibling_link,
           last_indexed_ms = excluded.last_indexed_ms
         ",
         params![
@@ -338,6 +480,10 @@ impl<'a> MetadataStore<'a> {
           relative_path,
           mtime_ms,
           content_hash,
+          indexed_frontmatter.title,
+          indexed_frontmatter.alias,
+          indexed_frontmatter.parent,
+          indexed_frontmatter.sibling,
           last_indexed_ms
         ],
       )
@@ -458,6 +604,46 @@ impl<'a> MetadataStore<'a> {
             kind: row.get(1)?,
             mtime_ms: row.get(2)?,
             content_hash: row.get(3)?,
+          })
+        },
+      )
+      .map_err(|error| error.to_string())?;
+
+    let mut entries = Vec::new();
+    for row in rows {
+      entries.push(row.map_err(|error| error.to_string())?);
+    }
+
+    Ok(entries)
+  }
+
+  fn list_note_metadata_index(
+    &self,
+    vault_root: &Path,
+  ) -> Result<Vec<NoteMetadataIndexEntry>, String> {
+    let connection = self.connection()?;
+    let mut statement = connection
+      .prepare(
+        "
+        SELECT relative_path, COALESCE(title, ''), alias, parent_link, sibling_link
+        FROM vault_entries
+        WHERE vault_root = ?1
+          AND kind = 'note'
+        ORDER BY relative_path ASC
+        ",
+      )
+      .map_err(|error| error.to_string())?;
+
+    let rows = statement
+      .query_map(
+        params![vault_root.to_string_lossy().to_string()],
+        |row| {
+          Ok(NoteMetadataIndexEntry {
+            path: row.get(0)?,
+            title: row.get(1)?,
+            alias: row.get(2)?,
+            parent: row.get(3)?,
+            sibling: row.get(4)?,
           })
         },
       )
@@ -890,6 +1076,58 @@ fn upsert_frontmatter_field(
   }
 }
 
+struct IndexedFrontmatter {
+  title: String,
+  alias: Option<String>,
+  parent: Option<String>,
+  sibling: Option<String>,
+}
+
+fn unquote_frontmatter_value(value: &str) -> String {
+  let trimmed = value.trim();
+  if trimmed.len() >= 2
+    && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+      || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+  {
+    let inner = &trimmed[1..trimmed.len() - 1];
+    return inner
+      .replace("\\n", "\n")
+      .replace("\\\"", "\"")
+      .replace("\\\\", "\\");
+  }
+
+  trimmed.to_string()
+}
+
+fn extract_indexed_frontmatter(content: &str, note_path: &Path) -> IndexedFrontmatter {
+  let (frontmatter, _) = split_frontmatter(content);
+  let mut alias = None;
+  let mut parent = None;
+  let mut sibling = None;
+
+  for line in frontmatter.unwrap_or_default() {
+    let Some((raw_key, raw_value)) = line.split_once(':') else {
+      continue;
+    };
+    let key = raw_key.trim();
+    let value = unquote_frontmatter_value(raw_value);
+
+    match key {
+      "alias" if !value.trim().is_empty() => alias = Some(value),
+      "parent" if !value.trim().is_empty() => parent = Some(value),
+      "sibling" if !value.trim().is_empty() => sibling = Some(value),
+      _ => {}
+    }
+  }
+
+  IndexedFrontmatter {
+    title: note_title_from_path(note_path),
+    alias,
+    parent,
+    sibling,
+  }
+}
+
 fn collect_tree(root: &Path, current_dir: &Path) -> Result<Vec<TreeNode>, String> {
   let mut entries = fs::read_dir(current_dir)
     .map_err(|error| error.to_string())?
@@ -945,6 +1183,55 @@ fn first_note_path(nodes: &[TreeNode]) -> Option<String> {
   None
 }
 
+fn collect_tree_limited(
+  root: &Path,
+  current_dir: &Path,
+  remaining_depth: usize,
+) -> Result<Vec<TreeNode>, String> {
+  let mut entries = fs::read_dir(current_dir)
+    .map_err(|error| error.to_string())?
+    .filter_map(|entry| entry.ok())
+    .collect::<Vec<_>>();
+
+  entries.sort_by_key(|entry| entry.file_name().to_string_lossy().to_lowercase());
+
+  let mut directories = Vec::new();
+  let mut notes = Vec::new();
+
+  for entry in entries {
+    let path = entry.path();
+    let metadata = entry.metadata().map_err(|error| error.to_string())?;
+    let name = entry.file_name().to_string_lossy().to_string();
+
+    if metadata.is_dir() {
+      let children = if remaining_depth > 0 {
+        collect_tree_limited(root, &path, remaining_depth - 1)?
+      } else {
+        Vec::new()
+      };
+      directories.push(TreeNode {
+        name,
+        path: relative_vault_path(root, &path)?,
+        kind: TreeNodeKind::Directory,
+        children,
+      });
+      continue;
+    }
+
+    if metadata.is_file() && is_markdown_file(&path) {
+      notes.push(TreeNode {
+        name,
+        path: relative_vault_path(root, &path)?,
+        kind: TreeNodeKind::Note,
+        children: Vec::new(),
+      });
+    }
+  }
+
+  directories.extend(notes);
+  Ok(directories)
+}
+
 #[tauri::command]
 fn list_directory_tree(vault_root: String) -> Result<Vec<TreeNode>, String> {
   let root = ensure_vault_root(&vault_root)?;
@@ -957,6 +1244,7 @@ fn start_vault_watch(
   state: State<'_, WatcherState>,
   vault_root: String,
 ) -> Result<(), String> {
+  let started_at = Instant::now();
   let root = ensure_vault_root(&vault_root)?;
   let app_handle = app.clone();
   let watch_root = root.clone();
@@ -1007,13 +1295,20 @@ fn start_vault_watch(
 
   let mut current = state.current.lock().map_err(|_| "Watcher state lock poisoned.".to_string())?;
   *current = Some(WatchedVault { watcher });
+  log::info!(
+    "start_vault_watch root={} elapsed_ms={}",
+    root.display(),
+    started_at.elapsed().as_millis()
+  );
   Ok(())
 }
 
 #[tauri::command]
 fn stop_vault_watch(state: State<'_, WatcherState>) -> Result<(), String> {
+  let started_at = Instant::now();
   let mut current = state.current.lock().map_err(|_| "Watcher state lock poisoned.".to_string())?;
   *current = None;
+  log::info!("stop_vault_watch elapsed_ms={}", started_at.elapsed().as_millis());
   Ok(())
 }
 
@@ -1022,6 +1317,7 @@ fn get_initial_state(
   app: tauri::AppHandle,
   vault_root: String,
 ) -> Result<InitialState, String> {
+  let started_at = Instant::now();
   let root = ensure_vault_root(&vault_root)?;
   let startup_sync_summary = startup_sync_summary(&app, &root)?;
   if startup_sync_summary.conflict_count > 0 {
@@ -1053,14 +1349,23 @@ fn get_initial_state(
   let recoverable_drafts =
     list_recoverable_drafts(app.clone(), root.to_string_lossy().to_string())?;
 
-  Ok(InitialState {
+  let result = InitialState {
     vault_root: root.to_string_lossy().to_string(),
     active_note_path,
     active_note,
     recoverable_drafts,
     tree,
     startup_sync_summary,
-  })
+  };
+  log::info!(
+    "get_initial_state root={} tree_nodes={} drafts={} conflicts={} elapsed_ms={}",
+    root.display(),
+    result.tree.len(),
+    result.recoverable_drafts.len(),
+    result.startup_sync_summary.conflict_count,
+    started_at.elapsed().as_millis()
+  );
+  Ok(result)
 }
 
 #[tauri::command]
@@ -1068,6 +1373,188 @@ fn read_note(vault_root: String, note_path: String) -> Result<NoteDocument, Stri
   let root = ensure_vault_root(&vault_root)?;
   let resolved = resolve_note_path(&root, &note_path)?;
   note_document_from_path(&root, &resolved)
+}
+
+fn normalize_dataview_query(query: &str) -> String {
+  query
+    .split_whitespace()
+    .collect::<Vec<_>>()
+    .join(" ")
+    .to_ascii_lowercase()
+}
+
+fn supported_dataview_query(query: &str) -> Option<SupportedDataviewQuery> {
+  match normalize_dataview_query(query).as_str() {
+    "list from [[]] where parent = this.file.link" => {
+      Some(SupportedDataviewQuery::ParentThisFileLink)
+    }
+    "list from [[]] where sibling = this.file.link" => {
+      Some(SupportedDataviewQuery::SiblingThisFileLink)
+    }
+    "list from [[]] where alias = this.file.name" => {
+      Some(SupportedDataviewQuery::AliasThisFileName)
+    }
+    _ => None,
+  }
+}
+
+#[tauri::command]
+fn list_note_metadata_index(
+  app: tauri::AppHandle,
+  vault_root: String,
+) -> Result<Vec<NoteMetadataIndexEntry>, String> {
+  let started_at = Instant::now();
+  let root = ensure_vault_root(&vault_root)?;
+  let entries = MetadataStore::new(&app).list_note_metadata_index(&root)?;
+  log::info!(
+    "list_note_metadata_index root={} count={} elapsed_ms={}",
+    root.display(),
+    entries.len(),
+    started_at.elapsed().as_millis()
+  );
+  Ok(entries)
+}
+
+#[tauri::command]
+fn startup_hydrate(
+  app: tauri::AppHandle,
+  vault_root: String,
+) -> Result<StartupHydration, String> {
+  let started_at = Instant::now();
+  let initial_state = get_initial_state(app.clone(), vault_root.clone())?;
+  let root = ensure_vault_root(&vault_root)?;
+  let note_metadata_index = MetadataStore::new(&app).list_note_metadata_index(&root)?;
+
+  let result = StartupHydration {
+    initial_state,
+    note_metadata_index,
+  };
+  log::info!(
+    "startup_hydrate root={} notes={} drafts={} elapsed_ms={}",
+    root.display(),
+    result.note_metadata_index.len(),
+    result.initial_state.recoverable_drafts.len(),
+    started_at.elapsed().as_millis()
+  );
+  Ok(result)
+}
+
+#[tauri::command]
+fn start_progressive_hydration(
+  app: tauri::AppHandle,
+  vault_root: String,
+) -> Result<ProgressiveHydration, String> {
+  let root = ensure_vault_root(&vault_root)?;
+  let startup_sync_summary = startup_sync_summary(&app, &root)?;
+  let recoverable_drafts =
+    list_recoverable_drafts(app.clone(), root.to_string_lossy().to_string())?;
+  let note_metadata_index = MetadataStore::new(&app).list_note_metadata_index(&root)?;
+  let tree = collect_tree_limited(&root, &root, 0)?;
+  let active_note_path = note_metadata_index.first().map(|entry| entry.path.clone());
+  let active_note = match active_note_path.as_ref() {
+    Some(note_path) => {
+      let resolved = resolve_note_path(&root, note_path)?;
+      Some(note_document_from_path(&root, &resolved)?)
+    }
+    None => None,
+  };
+
+  let initial_state = InitialState {
+    vault_root: root.to_string_lossy().to_string(),
+    tree,
+    active_note_path,
+    active_note,
+    recoverable_drafts,
+    startup_sync_summary,
+  };
+
+  let app_handle = app.clone();
+  let background_root = vault_root.clone();
+  std::thread::spawn(move || {
+    if let Ok(hydration) = startup_hydrate(app_handle.clone(), background_root) {
+      let _ = app_handle.emit(
+        "vault://hydration-event",
+        ProgressiveHydration {
+          readiness_tier: "workspace-ready".into(),
+          hydration,
+        },
+      );
+    }
+  });
+
+  Ok(ProgressiveHydration {
+    readiness_tier: "shell-ready".into(),
+    hydration: StartupHydration {
+      initial_state,
+      note_metadata_index,
+    },
+  })
+}
+
+#[tauri::command]
+fn open_note_workflow(
+  vault_root: String,
+  note_path: String,
+) -> Result<NoteDocument, String> {
+  let started_at = Instant::now();
+  let result = read_note(vault_root.clone(), note_path.clone())?;
+  log::info!(
+    "open_note_workflow root={} note_path={} elapsed_ms={}",
+    vault_root,
+    note_path,
+    started_at.elapsed().as_millis()
+  );
+  Ok(result)
+}
+
+#[tauri::command]
+fn execute_dataview_query(
+  app: tauri::AppHandle,
+  vault_root: String,
+  payload: DataviewQueryPayload,
+) -> Result<DataviewQueryResult, String> {
+  let started_at = Instant::now();
+  let root = ensure_vault_root(&vault_root)?;
+  let Some(query_kind) = supported_dataview_query(&payload.query) else {
+    return Ok(DataviewQueryResult {
+      supported: false,
+      notes: Vec::new(),
+    });
+  };
+
+  let note_path = resolve_note_path(&root, &payload.note_path)?;
+  let current_title = note_title_from_path(&note_path);
+  let current_link = format!("[[{}]]", current_title);
+
+  let notes = MetadataStore::new(&app)
+    .list_note_metadata_index(&root)?
+    .into_iter()
+    .filter(|entry| entry.path != payload.note_path)
+    .filter(|entry| match query_kind {
+      SupportedDataviewQuery::ParentThisFileLink => {
+        entry.parent.as_deref() == Some(current_link.as_str())
+      }
+      SupportedDataviewQuery::SiblingThisFileLink => {
+        entry.sibling.as_deref() == Some(current_link.as_str())
+      }
+      SupportedDataviewQuery::AliasThisFileName => {
+        entry.alias.as_deref() == Some(current_title.as_str())
+      }
+    })
+    .collect::<Vec<_>>();
+
+  let result = DataviewQueryResult {
+    supported: true,
+    notes,
+  };
+  log::info!(
+    "execute_dataview_query root={} note_path={} results={} elapsed_ms={}",
+    root.display(),
+    payload.note_path,
+    result.notes.len(),
+    started_at.elapsed().as_millis()
+  );
+  Ok(result)
 }
 
 #[tauri::command]
@@ -1117,6 +1604,64 @@ fn write_note(
     title: note_title_from_path(&resolved),
     content: payload.content,
     disk_hash: saved_hash,
+  })
+}
+
+#[tauri::command]
+fn save_note_workflow(
+  app: tauri::AppHandle,
+  vault_root: String,
+  payload: WriteNotePayload,
+) -> Result<SaveNoteWorkflowResult, String> {
+  let started_at = Instant::now();
+  let note = write_note(app.clone(), vault_root.clone(), payload)?;
+  let root = ensure_vault_root(&vault_root)?;
+  let note_metadata_index = MetadataStore::new(&app).list_note_metadata_index(&root)?;
+
+  let result = SaveNoteWorkflowResult {
+    note,
+    note_metadata_index,
+  };
+  log::info!(
+    "save_note_workflow root={} note_path={} notes={} elapsed_ms={}",
+    root.display(),
+    result.note.path,
+    result.note_metadata_index.len(),
+    started_at.elapsed().as_millis()
+  );
+  Ok(result)
+}
+
+#[tauri::command]
+fn get_debug_diagnostics(
+  app: tauri::AppHandle,
+  state: State<'_, WatcherState>,
+  vault_root: String,
+) -> Result<DebugDiagnostics, String> {
+  let root = ensure_vault_root(&vault_root)?;
+  let metadata_store = MetadataStore::new(&app);
+  let (metadata_entry_count, metadata_note_count, metadata_directory_count) =
+    metadata_store.count_entries(&root)?;
+  let indexed_note_count = metadata_store.list_note_metadata_index(&root)?.len();
+  let recoverable_draft_count =
+    list_recoverable_drafts(app.clone(), root.to_string_lossy().to_string())?.len();
+  let watcher_active = state
+    .current
+    .lock()
+    .map_err(|_| "Watcher state lock poisoned.".to_string())?
+    .is_some();
+  let app_data_dir = app.path().app_data_dir().map_err(|error| error.to_string())?;
+  let metadata_store_path = metadata_store.db_path()?;
+
+  Ok(DebugDiagnostics {
+    watcher_active,
+    metadata_entry_count,
+    metadata_note_count,
+    metadata_directory_count,
+    indexed_note_count,
+    recoverable_draft_count,
+    app_data_dir: app_data_dir.to_string_lossy().to_string(),
+    metadata_store_path: metadata_store_path.to_string_lossy().to_string(),
   })
 }
 
@@ -1448,11 +1993,18 @@ pub fn run() {
     })
     .invoke_handler(tauri::generate_handler![
       get_initial_state,
+      startup_hydrate,
+      start_progressive_hydration,
       list_directory_tree,
       start_vault_watch,
       stop_vault_watch,
       read_note,
+      open_note_workflow,
+      list_note_metadata_index,
+      execute_dataview_query,
       write_note,
+      save_note_workflow,
+      get_debug_diagnostics,
       journal_note_draft,
       clear_note_draft,
       list_recoverable_drafts,

@@ -325,7 +325,7 @@
   Effort: M
   Blocks: Clickable Wikilinks, Backlink Refactoring Engine
 
-- [ ] **Build conflict detection and review flow**
+- [x] **Build conflict detection and review flow**
   Description: Detect unsaved-local-vs-external file conflicts during startup sync and runtime watching, then surface them in a review panel before any overwrite occurs
   Area: backend
   Priority: P1
@@ -398,8 +398,8 @@
   Effort: M
   Blocks: Progressive Hydration in Frontend State
 
-- [ ] **Render `[[wikilink]]` as clickable links in editor**
-  Description: Clicking a wikilink opens that note in the editor
+- [x] **Render `[[wikilink]]` as clickable links in editor**
+  Description: The editor now extracts wiki-style links from the active note body and renders them as clickable navigation chips that open matching notes when they resolve in the current tree
   Area: frontend
   Priority: P1
   Effort: M
@@ -410,8 +410,8 @@
   Priority: P1
   Effort: M
 
-- [ ] **Render Dataview code blocks as styled read-only placeholder**
-  Description: Show a pill/badge like "⚡ Dataview Query — live rendering coming soon" instead of raw code
+- [x] **Render Dataview code blocks as styled read-only placeholder**
+  Description: Dataview and DataviewJS fenced blocks now surface a styled placeholder panel above the raw markdown editor so the future live-result area is visible without removing direct markdown editing
   Area: frontend
   Priority: P1
   Effort: S
@@ -422,14 +422,14 @@
 
 ### Layout & Polish
 
-- [ ] **Design app shell layout**
-  Description: Left sidebar (tree), main editor area, optional right panel for metadata/siblings
+- [x] **Design app shell layout**
+  Description: The workspace now uses a three-region shell with a left tree sidebar, central editor surface, and right-side inspector for metadata, sibling navigation, recovery state, and conflict review
   Area: design
   Priority: P0
   Effort: S
   Blocks: Tree Panel, Editor
 
-- [ ] **Design conflict review panel**
+- [x] **Design conflict review panel**
   Description: Provide clear UI for stale/conflicting notes, including which source changed, what action is blocked, and how the user can review before proceeding
   Area: design
   Priority: P1
@@ -457,8 +457,8 @@
   Effort: M
   Blocks: Tree Panel, Search UI
 
-- [ ] **Add structured logging and debug diagnostics**
-  Description: Capture service timings, watcher batches, queue activity, and index stats to debug search, sync, and refactor performance problems
+- [x] **Add structured logging and debug diagnostics**
+  Description: Backend workflow commands now emit structured timing logs, and a debug diagnostics command exposes watcher state plus metadata/index counts and storage paths for sync/index debugging
   Area: backend
   Priority: P1
   Effort: M
@@ -471,15 +471,15 @@
   Effort: M
   Blocks: Progressive Loading Coordinator, Search Service, Metadata Graph Service
 
-- [ ] **Add quick-open path that bypasses full tree readiness**
-  Description: Provide fuzzy note lookup that can operate before the full tree is rendered so large-vault startup does not block fast navigation
+- [x] **Add quick-open path that bypasses full tree readiness**
+  Description: Quick-open now hydrates from the backend note metadata index and can search/open notes without depending on the rendered tree as its only source
   Area: frontend
   Priority: P1
   Effort: M
   Blocks: Progressive Loading Coordinator, Search UI
 
-- [ ] **Define coarse-grained workflow commands in the Tauri bridge**
-  Description: Expose backend workflows such as startup hydration, open note, save note with downstream refresh, and rename note with coordinated refactor rather than requiring the frontend to orchestrate many low-level RPC calls
+- [x] **Define coarse-grained workflow commands in the Tauri bridge**
+  Description: The bridge now exposes coarse-grained startup hydration, open-note, and save-note workflows so the frontend no longer chains low-level startup/read/write RPCs directly; rename-with-refactor remains blocked on the later RefactorService
   Area: backend
   Priority: P1
   Effort: M
@@ -515,20 +515,20 @@
 
 ### Query Engine
 
-- [ ] **Build note metadata index with frontmatter fields**
-  Description: Extend the in-memory index to store parsed frontmatter per note for querying
+- [x] **Build note metadata index with frontmatter fields**
+  Description: The local metadata store now persists indexed note title plus parsed `alias`, `parent`, and `sibling` fields for each note row, and exposes a backend read command for later query features
   Area: backend
   Priority: P2
   Effort: L
 
-- [ ] **Implement `LIST FROM [[]] WHERE parent = this.file.link` query**
-  Description: Execute child-listing query and render results as a live linked list in the editor
+- [x] **Implement `LIST FROM [[]] WHERE parent = this.file.link` query**
+  Description: Basalt now recognizes this exact Dataview query shape, executes it against the indexed note metadata store, and renders matching child notes as a live linked list in the editor
   Area: frontend
   Priority: P2
   Effort: L
 
-- [ ] **Support additional Dataview query patterns incrementally**
-  Description: Expand supported syntax based on usage; treat as ongoing iteration
+- [x] **Support additional Dataview query patterns incrementally**
+  Description: Initial incremental expansion now supports exact metadata-backed query shapes for `parent = this.file.link`, `sibling = this.file.link`, and `alias = this.file.name`, while leaving unsupported Dataview blocks in placeholder mode
   Area: backend
   Priority: P2
   Effort: L

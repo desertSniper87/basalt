@@ -87,7 +87,7 @@
 .workspace-shell {
   grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
+  grid-template-columns: minmax(280px, 340px) minmax(0, 1fr) minmax(280px, 340px);
   border-top: 1px solid rgba(50, 44, 38, 0.12);
   min-height: 360px;
 }
@@ -159,6 +159,15 @@
   font-size: 0.85rem;
 }
 
+.status-strip.compact {
+  margin-top: 0;
+}
+
+.status-strip.compact span {
+  padding: 0.45rem 0.7rem;
+  font-size: 0.82rem;
+}
+
 .picker-card {
   padding: 2rem;
   border-radius: 28px;
@@ -169,13 +178,19 @@
 }
 
 .tree-panel,
-.editor-panel {
+.editor-panel,
+.inspector-panel {
   padding: 1.5rem 1.75rem 2rem;
 }
 
 .tree-panel {
   border-right: 1px solid rgba(50, 44, 38, 0.12);
   background: rgba(255, 250, 244, 0.48);
+}
+
+.inspector-panel {
+  border-left: 1px solid rgba(50, 44, 38, 0.12);
+  background: rgba(251, 247, 240, 0.58);
 }
 
 .panel-heading {
@@ -357,6 +372,7 @@
   font-size: 0.82rem;
   text-transform: uppercase;
   letter-spacing: 0.08em;
+  min-width: 4.6rem;
 }
 
 .note-chip {
@@ -422,6 +438,91 @@
   border-color: rgba(32, 71, 62, 0.35);
 }
 
+.dataview-placeholder-list {
+  display: grid;
+  gap: 0.9rem;
+  margin-bottom: 1rem;
+}
+
+.dataview-placeholder-card {
+  padding: 1rem;
+  border-radius: 18px;
+  background: rgba(250, 246, 235, 0.92);
+  border: 1px solid rgba(183, 138, 39, 0.2);
+}
+
+.dataview-placeholder-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  align-items: center;
+  margin-bottom: 0.7rem;
+}
+
+.dataview-placeholder-header span:last-child {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.dataview-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 0.35rem 0.7rem;
+  background: rgba(183, 138, 39, 0.12);
+  border: 1px solid rgba(183, 138, 39, 0.22);
+  color: #7c5a12;
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.dataview-placeholder-copy {
+  margin: 0 0 0.75rem;
+}
+
+.dataview-result-list {
+  display: grid;
+  gap: 0.65rem;
+  margin-bottom: 0.85rem;
+}
+
+.dataview-result-item {
+  display: grid;
+  gap: 0.18rem;
+  text-align: left;
+  border: 1px solid rgba(50, 44, 38, 0.08);
+  border-radius: 14px;
+  padding: 0.8rem 0.9rem;
+  background: rgba(255, 252, 248, 0.86);
+  color: var(--heading-color);
+  cursor: pointer;
+}
+
+.dataview-result-item:hover {
+  background: rgba(222, 239, 233, 0.55);
+  border-color: rgba(32, 71, 62, 0.16);
+}
+
+.dataview-result-item span {
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+
+.dataview-placeholder-card pre {
+  margin: 0;
+  padding: 0.9rem 1rem;
+  border-radius: 14px;
+  background: rgba(255, 252, 248, 0.86);
+  border: 1px solid rgba(50, 44, 38, 0.08);
+  color: var(--heading-color);
+  font-family: var(--mono-font);
+  font-size: 0.88rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .note-editor {
   width: 100%;
   min-height: 360px;
@@ -439,6 +540,68 @@
 .note-editor:focus {
   outline: 2px solid rgba(32, 71, 62, 0.25);
   border-color: rgba(32, 71, 62, 0.35);
+}
+
+.inspector-stack {
+  display: grid;
+  gap: 1rem;
+}
+
+.inspector-card {
+  padding: 1rem;
+  border-radius: 18px;
+  background: rgba(255, 252, 248, 0.88);
+  border: 1px solid rgba(50, 44, 38, 0.1);
+}
+
+.inspector-card h3 {
+  margin: 0 0 0.8rem;
+  color: var(--heading-color);
+}
+
+.inspector-list {
+  margin: 0;
+  display: grid;
+  gap: 0.8rem;
+}
+
+.inspector-list div {
+  display: grid;
+  gap: 0.18rem;
+}
+
+.inspector-list dt {
+  color: var(--muted);
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.inspector-list dd {
+  margin: 0;
+  color: var(--heading-color);
+  overflow-wrap: anywhere;
+}
+
+.inspector-copy,
+.inspector-conflict p {
+  margin: 0 0 0.75rem;
+}
+
+.compact-message {
+  margin-top: 0.8rem;
+}
+
+.inspector-conflicts {
+  display: grid;
+  gap: 0.8rem;
+}
+
+.inspector-conflict {
+  padding: 0.85rem;
+  border-radius: 14px;
+  background: rgba(249, 241, 230, 0.8);
+  border: 1px solid rgba(139, 59, 36, 0.12);
 }
 
 .vault-path {
@@ -550,6 +713,23 @@
   margin-top: 1rem;
 }
 
+.conflict-review-panel {
+  margin-top: 1rem;
+}
+
+.conflict-card {
+  border-color: rgba(139, 59, 36, 0.18);
+}
+
+.conflict-message,
+.conflict-blocked {
+  margin: 0 0 0.7rem;
+}
+
+.conflict-blocked {
+  color: var(--muted);
+}
+
 .conflict-path-list {
   display: flex;
   flex-wrap: wrap;
@@ -616,5 +796,10 @@
   .tree-panel {
     border-right: none;
     border-bottom: 1px solid rgba(50, 44, 38, 0.12);
+  }
+
+  .inspector-panel {
+    border-left: none;
+    border-top: 1px solid rgba(50, 44, 38, 0.12);
   }
 }

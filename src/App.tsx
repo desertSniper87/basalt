@@ -33,6 +33,16 @@ type InitialState = {
   startupSyncSummary: StartupSyncSummary
 }
 
+type StartupHydration = {
+  initialState: InitialState
+  noteMetadataIndex: NoteMetadataIndexEntry[]
+}
+
+type ProgressiveHydration = {
+  readinessTier: 'shell-ready' | 'workspace-ready'
+  hydration: StartupHydration
+}
+
 type NoteDocument = {
   path: string
   title: string
@@ -90,6 +100,52 @@ type DomainEvent = {
   category: string
   paths: string[]
   message: string | null
+}
+
+type ConflictSource = 'startup-sync' | 'stale-save' | 'runtime-watch'
+
+type ConflictItem = {
+  path: string
+  source: ConflictSource
+  message: string
+  blockedAction: string
+}
+
+type DataviewBlock = {
+  language: string
+  query: string
+}
+
+type WikilinkTarget = {
+  raw: string
+  display: string
+  resolvedPath: string | null
+}
+
+type DataviewQueryResultNote = {
+  path: string
+  title: string
+  alias: string | null
+  parent: string | null
+  sibling: string | null
+}
+
+type DataviewQueryResult = {
+  supported: boolean
+  notes: DataviewQueryResultNote[]
+}
+
+type NoteMetadataIndexEntry = {
+  path: string
+  title: string
+  alias: string | null
+  parent: string | null
+  sibling: string | null
+}
+
+type SaveNoteWorkflowResult = {
+  note: NoteDocument
+  noteMetadataIndex: NoteMetadataIndexEntry[]
 }
 
 const managedFrontmatterKeys = ['parent', 'sibling', 'alias'] as const
@@ -251,24 +307,44 @@ async function persistVaultRoot(path: string): Promise<void> {
   window.localStorage.setItem(VAULT_ROOT_KEY, path)
 }
 
-async function loadInitialState(vaultRoot: string): Promise<InitialState> {
-  return invoke<InitialState>('get_initial_state', { vaultRoot })
+async function startupHydrate(vaultRoot: string): Promise<StartupHydration> {
+  return invoke<StartupHydration>('startup_hydrate', { vaultRoot })
 }
 
-async function loadNoteDocument(
+async function startProgressiveHydration(
+  vaultRoot: string,
+): Promise<ProgressiveHydration> {
+  return invoke<ProgressiveHydration>('start_progressive_hydration', { vaultRoot })
+}
+
+async function openNoteWorkflow(
   vaultRoot: string,
   notePath: string,
 ): Promise<NoteDocument> {
-  return invoke<NoteDocument>('read_note', { vaultRoot, notePath })
+  return invoke<NoteDocument>('open_note_workflow', { vaultRoot, notePath })
 }
 
-async function saveNoteDocument(
+async function executeDataviewQuery(
+  vaultRoot: string,
+  notePath: string,
+  query: string,
+): Promise<DataviewQueryResult> {
+  return invoke<DataviewQueryResult>('execute_dataview_query', {
+    vaultRoot,
+    payload: {
+      notePath,
+      query,
+    },
+  })
+}
+
+async function saveNoteWorkflow(
   vaultRoot: string,
   notePath: string,
   content: string,
   expectedHash: string,
-): Promise<NoteDocument> {
-  return invoke<NoteDocument>('write_note', {
+): Promise<SaveNoteWorkflowResult> {
+  return invoke<SaveNoteWorkflowResult>('save_note_workflow', {
     vaultRoot,
     payload: {
       notePath,
@@ -497,6 +573,116 @@ function breadcrumbParts(notePath: string | null): string[] {
 
 function displayTreeName(node: TreeNode): string {
   return node.kind === 'note' ? node.name.replace(/\.md$/i, '') : node.name
+}
+
+function upsertConflictItems(
+  current: ConflictItem[],
+  incoming: ConflictItem[],
+): ConflictItem[] {
+  const merged = new Map(
+    current.map((item) => [`${item.source}:${item.path}`, item]),
+  )
+
+  for (const item of incoming) {
+    merged.set(`${item.source}:${item.path}`, item)
+  }
+
+  return Array.from(merged.values()).sort((left, right) =>
+    left.path.localeCompare(right.path),
+  )
+}
+
+function startupConflictItems(
+  summary: StartupSyncSummary | null,
+): ConflictItem[] {
+  if (!summary?.conflictPaths.length) {
+    return []
+  }
+
+  return summary.conflictPaths.map((path) => ({
+    path,
+    source: 'startup-sync',
+    message:
+      'Disk content changed while a recoverable unsaved draft also exists.',
+    blockedAction: 'Automatic overwrite is blocked until you review the draft.',
+  }))
+}
+
+function conflictSourceLabel(source: ConflictSource): string {
+  return source === 'startup-sync'
+    ? 'Startup sync'
+    : source === 'stale-save'
+      ? 'Save conflict'
+      : 'Runtime watch'
+}
+
+function extractDataviewBlocks(content: string): DataviewBlock[] {
+  const matches = content.matchAll(/```(dataview(?:js)?)\n([\s\S]*?)```/gi)
+
+  return Array.from(matches, (match) => ({
+    language: match[1].toLowerCase(),
+    query: match[2].trim(),
+  }))
+}
+
+function normalizeDataviewQuery(query: string): string {
+  return query.trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+function isSupportedDataviewPreview(query: string): boolean {
+  const normalized = normalizeDataviewQuery(query)
+  return [
+    'list from [[]] where parent = this.file.link',
+    'list from [[]] where sibling = this.file.link',
+    'list from [[]] where alias = this.file.name',
+  ].includes(normalized)
+}
+
+function dataviewSupportCopy(query: string): string {
+  const normalized = normalizeDataviewQuery(query)
+
+  if (normalized === 'list from [[]] where parent = this.file.link') {
+    return 'Supported query. Basalt is using the local note metadata index to list notes whose `parent` field points at this note.'
+  }
+
+  if (normalized === 'list from [[]] where sibling = this.file.link') {
+    return 'Supported query. Basalt is using the local note metadata index to list notes whose `sibling` field points at this note.'
+  }
+
+  if (normalized === 'list from [[]] where alias = this.file.name') {
+    return 'Supported query. Basalt is using the local note metadata index to list notes whose `alias` field matches this note title.'
+  }
+
+  return 'Live rendering is not implemented yet. Basalt keeps the block editable in markdown and reserves this panel for the future Dataview result view.'
+}
+
+function extractWikilinkTargets(
+  content: string,
+  tree: TreeNode[],
+): WikilinkTarget[] {
+  const seen = new Set<string>()
+  const matches = content.matchAll(/\[\[([^[\]]+?)\]\]/g)
+  const links: WikilinkTarget[] = []
+
+  for (const match of matches) {
+    const raw = match[1].trim()
+    if (!raw || seen.has(raw)) {
+      continue
+    }
+
+    seen.add(raw)
+    const display = raw.includes('|')
+      ? raw.split('|').at(-1)?.trim() || raw
+      : raw
+
+    links.push({
+      raw,
+      display,
+      resolvedPath: findNotePathByTitle(tree, raw),
+    })
+  }
+
+  return links
 }
 
 function TreeBranch(props: {
@@ -804,9 +990,11 @@ function App() {
   const [picking, setPicking] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [workspaceLoading, setWorkspaceLoading] = useState(false)
+  const [hydrationTier, setHydrationTier] = useState<'idle' | 'shell-ready' | 'workspace-ready'>('idle')
   const [tree, setTree] = useState<TreeNode[]>([])
   const [recoverableDrafts, setRecoverableDrafts] = useState<RecoverableDraft[]>([])
   const [startupSyncSummary, setStartupSyncSummary] = useState<StartupSyncSummary | null>(null)
+  const [conflictItems, setConflictItems] = useState<ConflictItem[]>([])
   const [activeNotePath, setActiveNotePath] = useState<string | null>(null)
   const [lastFsEvent, setLastFsEvent] = useState<string | null>(null)
   const [inlineRenamePath, setInlineRenamePath] = useState<string | null>(null)
@@ -815,18 +1003,35 @@ function App() {
   const [dropTargetPath, setDropTargetPath] = useState<string | null>(null)
   const [quickOpenVisible, setQuickOpenVisible] = useState(false)
   const [quickOpenQuery, setQuickOpenQuery] = useState('')
+  const [quickOpenCatalog, setQuickOpenCatalog] = useState<QuickOpenItem[]>([])
+  const [dataviewQueryResults, setDataviewQueryResults] = useState<Record<string, DataviewQueryResult>>({})
   const [openSession, setOpenSession] = useState<OpenDocumentSession>(
     createEmptySession(),
   )
   const noteView = openSession.note
     ? splitManagedFrontmatter(openSession.draftContent)
     : null
+  const dataviewBlocks = noteView ? extractDataviewBlocks(noteView.body) : []
+  const currentNoteBody = noteView?.body ?? ''
+  const currentOpenNotePath = openSession.note?.path ?? null
+  const wikilinkTargets = noteView ? extractWikilinkTargets(noteView.body, tree) : []
   const siblingTargetPath =
     noteView?.fields.sibling.trim()
       ? findNotePathByTitle(tree, noteView.fields.sibling)
       : null
   const activeBreadcrumb = breadcrumbParts(activeNotePath)
-  const quickOpenItems = flattenNotes(tree)
+  const quickOpenItems = quickOpenCatalog.length > 0
+    ? quickOpenCatalog
+    : flattenNotes(tree)
+  const recoverableDraftsByPath = new Map(
+    recoverableDrafts.map((draft) => [draft.notePath, draft]),
+  )
+  const activeDraft = activeNotePath
+    ? recoverableDraftsByPath.get(activeNotePath) ?? null
+    : null
+  const activeConflicts = activeNotePath
+    ? conflictItems.filter((item) => item.path === activeNotePath)
+    : []
   const quickOpenResults = quickOpenItems
     .map((item) => ({
       item,
@@ -842,6 +1047,37 @@ function App() {
   const handleKeyboardQuickOpen = useEffectEvent(() => {
     setQuickOpenVisible(true)
     setQuickOpenQuery('')
+  })
+  const handleDomainEvent = useEffectEvent((payload: DomainEvent) => {
+    const pathSummary =
+      payload.paths.length > 0 ? payload.paths.slice(0, 2).join(', ') : 'no paths'
+    setLastFsEvent(
+      `${payload.eventType} [${payload.category}]: ${payload.message ?? pathSummary}`,
+    )
+
+    if (
+      payload.eventType === 'FileSystemChanged' &&
+      openSession.note &&
+      payload.paths.includes(openSession.note.path) &&
+      openSession.draftContent !== openSession.note.content
+    ) {
+      const notePath = openSession.note.path
+      const conflictMessage =
+        'The active note changed on disk while this editor session still has unsaved local changes.'
+      setOpenSession((current) => ({
+        ...current,
+        saveState: 'conflict',
+        conflictMessage,
+      }))
+      setConflictItems((current) =>
+        upsertConflictItems(current, [{
+          path: notePath,
+          source: 'runtime-watch',
+          message: conflictMessage,
+          blockedAction: 'Auto-save is paused until you review the external change.',
+        }]),
+      )
+    }
   })
 
   function remapActivePath(
@@ -933,17 +1169,25 @@ function App() {
     setWorkspaceLoading(true)
 
     try {
-      const initialState = await loadInitialState(vaultRoot)
-      setTree(initialState.tree)
-      setStartupSyncSummary(initialState.startupSyncSummary)
-      setRecoverableDrafts(initialState.recoverableDrafts)
+      const hydration = await startupHydrate(vaultRoot)
+      setTree(hydration.initialState.tree)
+      setHydrationTier('workspace-ready')
+      setQuickOpenCatalog(
+        hydration.noteMetadataIndex.map((entry) => ({
+          title: entry.title,
+          path: entry.path,
+        })),
+      )
+      setStartupSyncSummary(hydration.initialState.startupSyncSummary)
+      setRecoverableDrafts(hydration.initialState.recoverableDrafts)
+      setConflictItems(startupConflictItems(hydration.initialState.startupSyncSummary))
       setInlineRenamePath(null)
       setInlineRenameValue('')
       setDraggedEntryPath(null)
       setDropTargetPath(null)
 
       const nextActiveNotePath =
-        preferredNotePath ?? initialState.activeNotePath ?? null
+        preferredNotePath ?? hydration.initialState.activeNotePath ?? null
 
       setActiveNotePath(nextActiveNotePath)
 
@@ -953,12 +1197,12 @@ function App() {
       }
 
       if (
-        initialState.activeNote &&
-        nextActiveNotePath === initialState.activeNote.path
+        hydration.initialState.activeNote &&
+        nextActiveNotePath === hydration.initialState.activeNote.path
       ) {
-        setOpenSession(createSessionFromDocument(initialState.activeNote))
+        setOpenSession(createSessionFromDocument(hydration.initialState.activeNote))
       } else {
-        const document = await loadNoteDocument(vaultRoot, nextActiveNotePath)
+        const document = await openNoteWorkflow(vaultRoot, nextActiveNotePath)
         setOpenSession(createSessionFromDocument(document))
       }
     } catch (cause) {
@@ -975,7 +1219,10 @@ function App() {
   useEffect(() => {
     if (!vaultRoot) {
       setTree([])
+      setHydrationTier('idle')
+      setQuickOpenCatalog([])
       setStartupSyncSummary(null)
+      setConflictItems([])
       setActiveNotePath(null)
       setLastFsEvent(null)
       setInlineRenamePath(null)
@@ -992,28 +1239,36 @@ function App() {
 
     void (async () => {
       try {
-        const initialState = await loadInitialState(vaultRoot)
+        const progressive = await startProgressiveHydration(vaultRoot)
         if (cancelled) {
           return
         }
 
-        setTree(initialState.tree)
-        setStartupSyncSummary(initialState.startupSyncSummary)
-        setRecoverableDrafts(initialState.recoverableDrafts)
+        setHydrationTier(progressive.readinessTier)
+        setTree(progressive.hydration.initialState.tree)
+        setQuickOpenCatalog(
+          progressive.hydration.noteMetadataIndex.map((entry) => ({
+            title: entry.title,
+            path: entry.path,
+          })),
+        )
+        setStartupSyncSummary(progressive.hydration.initialState.startupSyncSummary)
+        setRecoverableDrafts(progressive.hydration.initialState.recoverableDrafts)
+        setConflictItems(startupConflictItems(progressive.hydration.initialState.startupSyncSummary))
         setInlineRenamePath(null)
         setInlineRenameValue('')
         setDraggedEntryPath(null)
         setDropTargetPath(null)
-        setActiveNotePath(initialState.activeNotePath)
+        setActiveNotePath(progressive.hydration.initialState.activeNotePath)
 
-        if (!initialState.activeNotePath) {
+        if (!progressive.hydration.initialState.activeNotePath) {
           setOpenSession(createEmptySession())
           return
         }
 
         if (!cancelled) {
-          if (initialState.activeNote) {
-            setOpenSession(createSessionFromDocument(initialState.activeNote))
+          if (progressive.hydration.initialState.activeNote) {
+            setOpenSession(createSessionFromDocument(progressive.hydration.initialState.activeNote))
           } else {
             setOpenSession(createEmptySession())
           }
@@ -1026,7 +1281,10 @@ function App() {
               : 'Unable to load the selected vault.',
           )
           setTree([])
+          setHydrationTier('idle')
+          setQuickOpenCatalog([])
           setStartupSyncSummary(null)
+          setConflictItems([])
           setActiveNotePath(null)
           setOpenSession({
             ...createEmptySession(),
@@ -1047,6 +1305,7 @@ function App() {
 
   useEffect(() => {
     let unlisten: UnlistenFn | null = null
+    let hydrationUnlisten: UnlistenFn | null = null
     let cancelled = false
 
     if (!vaultRoot) {
@@ -1062,11 +1321,26 @@ function App() {
           if (!payload) {
             return
           }
-          const pathSummary =
-            payload.paths.length > 0 ? payload.paths.slice(0, 2).join(', ') : 'no paths'
-          setLastFsEvent(
-            `${payload.eventType} [${payload.category}]: ${payload.message ?? pathSummary}`,
+          handleDomainEvent(payload)
+        })
+        hydrationUnlisten = await listen<ProgressiveHydration>('vault://hydration-event', (event) => {
+          const payload = event.payload
+          if (!payload || cancelled) {
+            return
+          }
+
+          setHydrationTier(payload.readinessTier)
+          setTree(payload.hydration.initialState.tree)
+          setQuickOpenCatalog(
+            payload.hydration.noteMetadataIndex.map((entry) => ({
+              title: entry.title,
+              path: entry.path,
+            })),
           )
+          setStartupSyncSummary(payload.hydration.initialState.startupSyncSummary)
+          setRecoverableDrafts(payload.hydration.initialState.recoverableDrafts)
+          setConflictItems(startupConflictItems(payload.hydration.initialState.startupSyncSummary))
+          setWorkspaceLoading(false)
         })
       } catch {
         if (!cancelled) {
@@ -1080,9 +1354,28 @@ function App() {
       if (unlisten) {
         void unlisten()
       }
+      if (hydrationUnlisten) {
+        void hydrationUnlisten()
+      }
       void stopVaultWatch().catch(() => {})
     }
   }, [vaultRoot])
+
+  function clearConflictReview(path: string) {
+    setConflictItems((current) => current.filter((item) => item.path !== path))
+    setStartupSyncSummary((current) => {
+      if (!current || !current.conflictPaths.includes(path)) {
+        return current
+      }
+
+      const nextPaths = current.conflictPaths.filter((value) => value !== path)
+      return {
+        ...current,
+        conflictCount: nextPaths.length,
+        conflictPaths: nextPaths,
+      }
+    })
+  }
 
   async function handleRestoreDraft(draft: RecoverableDraft) {
     if (!vaultRoot) {
@@ -1100,7 +1393,7 @@ function App() {
     setError(null)
 
     try {
-      const document = await loadNoteDocument(vaultRoot, draft.notePath)
+      const document = await openNoteWorkflow(vaultRoot, draft.notePath)
       setActiveNotePath(draft.notePath)
       setOpenSession({
         note: document,
@@ -1109,6 +1402,7 @@ function App() {
         lastKnownDiskHash: document.diskHash,
         conflictMessage: 'Recovered unsaved draft loaded into the editor.',
       })
+      clearConflictReview(draft.notePath)
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -1130,6 +1424,7 @@ function App() {
       setRecoverableDrafts((current) =>
         current.filter((draft) => draft.notePath !== notePath),
       )
+      clearConflictReview(notePath)
     } catch (cause) {
       setError(
         cause instanceof Error
@@ -1149,7 +1444,7 @@ function App() {
     setError(null)
 
     try {
-      const document = await loadNoteDocument(vaultRoot, notePath)
+      const document = await openNoteWorkflow(vaultRoot, notePath)
       setOpenSession(createSessionFromDocument(document))
     } catch (cause) {
       setError(
@@ -1392,20 +1687,26 @@ function App() {
 
       void (async () => {
         try {
-          const savedDocument = await saveNoteDocument(
+          const saveResult = await saveNoteWorkflow(
             vaultRoot,
             sessionNote.path,
             openSession.draftContent,
             expectedHash,
           )
+          setQuickOpenCatalog(
+            saveResult.noteMetadataIndex.map((entry) => ({
+              title: entry.title,
+              path: entry.path,
+            })),
+          )
           setOpenSession({
-            note: savedDocument,
-            draftContent: savedDocument.content,
+            note: saveResult.note,
+            draftContent: saveResult.note.content,
             saveState: 'saved',
-            lastKnownDiskHash: savedDocument.diskHash,
+            lastKnownDiskHash: saveResult.note.diskHash,
             conflictMessage: null,
           })
-          void clearNoteDraft(vaultRoot, savedDocument.path).catch(() => {
+          void clearNoteDraft(vaultRoot, saveResult.note.path).catch(() => {
             // Draft cleanup should not turn a successful save into a visible failure.
           })
         } catch (cause) {
@@ -1420,6 +1721,14 @@ function App() {
               saveState: 'conflict',
               conflictMessage: message,
             }))
+            setConflictItems((current) =>
+              upsertConflictItems(current, [{
+                path: sessionNote.path,
+                source: 'stale-save',
+                message,
+                blockedAction: 'Saving is blocked until you review the newer disk version.',
+              }]),
+            )
           } else {
             setOpenSession((current) => ({
               ...current,
@@ -1494,6 +1803,46 @@ function App() {
   }, [])
 
   useEffect(() => {
+    const blocks = currentNoteBody ? extractDataviewBlocks(currentNoteBody) : []
+
+    if (!vaultRoot || !currentOpenNotePath || blocks.length === 0) {
+      setDataviewQueryResults({})
+      return
+    }
+
+    let cancelled = false
+
+    void (async () => {
+      const nextResults: Record<string, DataviewQueryResult> = {}
+
+      for (const block of blocks) {
+        const result = await executeDataviewQuery(
+          vaultRoot,
+          currentOpenNotePath,
+          block.query,
+        ).catch(() => ({
+          supported: false,
+          notes: [],
+        }))
+
+        if (cancelled) {
+          return
+        }
+
+        nextResults[block.query] = result
+      }
+
+      if (!cancelled) {
+        setDataviewQueryResults(nextResults)
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [currentNoteBody, currentOpenNotePath, vaultRoot])
+
+  useEffect(() => {
     if (!openSession.note || !vaultRoot) {
       return
     }
@@ -1554,9 +1903,9 @@ function App() {
         : workspaceReady
           ? `Index ready: ${noteCount} items`
           : 'Index idle',
-    startupSyncSummary?.conflictCount
-      ? `Startup conflicts: ${startupSyncSummary.conflictCount}`
-      : 'Startup conflicts: clear',
+    conflictItems.length > 0
+      ? `Conflict review: ${conflictItems.length} note${conflictItems.length === 1 ? '' : 's'}`
+      : 'Conflict review: clear',
     recoverableDrafts.length > 0
       ? `Recovered drafts: ${recoverableDrafts.length} need review`
       : 'Recovery clear',
@@ -1696,15 +2045,80 @@ function App() {
           {startupSyncSummary?.conflictCount ? (
             <section className="recovery-panel startup-sync-panel">
               <p className="preview-kicker">Startup sync</p>
-              <h2>{startupSyncSummary.conflictCount} note{startupSyncSummary.conflictCount === 1 ? '' : 's'} need conflict review</h2>
+              <h2>{startupSyncSummary.conflictCount} startup conflict{startupSyncSummary.conflictCount === 1 ? '' : 's'} detected</h2>
               <p>
-                These notes changed on disk while a recoverable unsaved draft also exists.
-                Basalt blocked automatic overwrite and left them for explicit review.
+                Basalt compared disk state, recoverable drafts, and the local metadata snapshot
+                before hydrating the workspace. Conflict-risk notes were left for manual review.
               </p>
-              <div className="conflict-path-list">
-                {startupSyncSummary.conflictPaths.map((path) => (
-                  <span key={path} className="note-chip unresolved">{path}</span>
-                ))}
+            </section>
+          ) : null}
+          {conflictItems.length > 0 ? (
+            <section className="recovery-panel conflict-review-panel">
+              <p className="preview-kicker">Conflict review</p>
+              <h2>{conflictItems.length} note{conflictItems.length === 1 ? '' : 's'} need review before overwrite</h2>
+              <div className="recovery-list">
+                {conflictItems.map((item) => {
+                  const draft = recoverableDraftsByPath.get(item.path)
+                  return (
+                    <article key={`${item.source}:${item.path}`} className="recovery-card conflict-card">
+                      <div className="recovery-header">
+                        <strong>{item.path}</strong>
+                        <span>{conflictSourceLabel(item.source)}</span>
+                      </div>
+                      <p className="conflict-message">{item.message}</p>
+                      <p className="conflict-blocked">{item.blockedAction}</p>
+                      {draft ? (
+                        <div className="recovery-diff">
+                          <div>
+                            <p className="preview-kicker">Recovered draft</p>
+                            <p>{previewSnippet(draft.content)}</p>
+                          </div>
+                          <div>
+                            <p className="preview-kicker">Current disk</p>
+                            <p>
+                              {draft.noteExists
+                                ? previewSnippet(draft.currentContent)
+                                : 'Note no longer exists on disk.'}
+                            </p>
+                          </div>
+                        </div>
+                      ) : null}
+                      <div className="tree-actions">
+                        <button
+                          type="button"
+                          onClick={() => void handleSelectNote(item.path)}
+                        >
+                          Open note
+                        </button>
+                        {draft ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleRestoreDraft(draft)}
+                            disabled={!draft.noteExists}
+                          >
+                            Restore draft
+                          </button>
+                        ) : null}
+                        {draft ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleDiscardDraft(draft.notePath)}
+                          >
+                            Discard draft
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearConflictReview(item.path)
+                          }}
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    </article>
+                  )
+                })}
               </div>
             </section>
           ) : null}
@@ -1817,9 +2231,11 @@ function App() {
                 : 'No recovered drafts pending'}
             </span>
             <span>
-              {openSession.conflictMessage
-                ? 'External or recovered state needs review'
-                : 'Session in sync'}
+              {conflictItems.length > 0
+                ? `${conflictItems.length} conflict review item${conflictItems.length === 1 ? '' : 's'} pending`
+                : openSession.conflictMessage
+                  ? 'External or recovered state needs review'
+                  : 'Session in sync'}
             </span>
           </div>
 
@@ -1858,6 +2274,32 @@ function App() {
                   )}
                 </div>
               ) : null}
+              {wikilinkTargets.length > 0 ? (
+                <div className="note-links">
+                  <span className="note-links-label">Wikilinks</span>
+                  {wikilinkTargets.map((link) =>
+                    link.resolvedPath ? (
+                      <button
+                        key={link.raw}
+                        className="note-chip"
+                        type="button"
+                        onClick={() => void handleSelectNote(link.resolvedPath!)}
+                        title={link.raw}
+                      >
+                        [[{link.display}]]
+                      </button>
+                    ) : (
+                      <span
+                        key={link.raw}
+                        className="note-chip unresolved"
+                        title={link.raw}
+                      >
+                        [[{link.display}]]
+                      </span>
+                    ),
+                  )}
+                </div>
+              ) : null}
               {noteView ? (
                 <details className="frontmatter-panel" open>
                   <summary>Frontmatter</summary>
@@ -1885,6 +2327,51 @@ function App() {
                   </div>
                 </details>
               ) : null}
+              {dataviewBlocks.length > 0 ? (
+                <section className="dataview-placeholder-list" aria-label="Dataview placeholders">
+                  {dataviewBlocks.map((block, index) => (
+                    <article
+                      key={`${block.language}-${index}`}
+                      className="dataview-placeholder-card"
+                    >
+                      <div className="dataview-placeholder-header">
+                        <span className="dataview-badge">Dataview Query</span>
+                        <span>{block.language === 'dataviewjs' ? 'JavaScript mode' : 'Live query mode'}</span>
+                      </div>
+                      {dataviewQueryResults[block.query]?.supported &&
+                      isSupportedDataviewPreview(block.query) ? (
+                        <div className="dataview-result-list">
+                          <p className="dataview-placeholder-copy">
+                            {dataviewSupportCopy(block.query)}
+                          </p>
+                          {dataviewQueryResults[block.query].notes.length > 0 ? (
+                            dataviewQueryResults[block.query].notes.map((note) => (
+                              <button
+                                key={note.path}
+                                className="dataview-result-item"
+                                type="button"
+                                onClick={() => void handleSelectNote(note.path)}
+                              >
+                                <strong>{note.title}</strong>
+                                <span>{note.alias || note.path}</span>
+                              </button>
+                            ))
+                          ) : (
+                            <p className="workspace-placeholder">
+                              No child notes matched this query yet.
+                            </p>
+                          )}
+                        </div>
+                      ) : (
+                        <p className="dataview-placeholder-copy">
+                          {dataviewSupportCopy(block.query)}
+                        </p>
+                      )}
+                      <pre>{block.query || 'Empty Dataview block'}</pre>
+                    </article>
+                  ))}
+                </section>
+              ) : null}
               <textarea
                 className="note-editor"
                 value={noteView?.body ?? openSession.draftContent}
@@ -1906,6 +2393,122 @@ function App() {
             </p>
           )}
         </section>
+
+        <aside className="inspector-panel">
+          <div className="panel-heading">
+            <p className="card-label">Inspector</p>
+            <span>{openSession.note ? 'Metadata + review' : 'Waiting for note'}</span>
+          </div>
+
+          {openSession.note ? (
+            <div className="inspector-stack">
+              <section className="inspector-card">
+                <p className="preview-kicker">Document</p>
+                <h3>{openSession.note.title}</h3>
+                <dl className="inspector-list">
+                  <div>
+                    <dt>Folder</dt>
+                    <dd>{parentDirectoryPathForNote(openSession.note.path)}</dd>
+                  </div>
+                  <div>
+                    <dt>Alias</dt>
+                    <dd>{noteView?.fields.alias.trim() || 'None'}</dd>
+                  </div>
+                  <div>
+                    <dt>Parent</dt>
+                    <dd>{noteView?.fields.parent.trim() || 'Vault root'}</dd>
+                  </div>
+                  <div>
+                    <dt>Sibling</dt>
+                    <dd>{noteView?.fields.sibling.trim() || 'None'}</dd>
+                  </div>
+                </dl>
+              </section>
+
+              <section className="inspector-card">
+                <p className="preview-kicker">Session</p>
+                <h3>{saveStateLabel}</h3>
+                <div className="status-strip compact">
+                  <span>{openSession.lastKnownDiskHash ? 'Disk hash known' : 'No disk hash'}</span>
+                  <span>{activeDraft ? 'Recovered draft available' : 'No recovery draft'}</span>
+                </div>
+                {openSession.conflictMessage ? (
+                  <p className="message error compact-message">{openSession.conflictMessage}</p>
+                ) : (
+                  <p className="inspector-copy">
+                    The inspector keeps metadata, recovery state, and note-level review actions out
+                    of the main writing surface while keeping them one click away.
+                  </p>
+                )}
+              </section>
+
+              {siblingTargetPath ? (
+                <section className="inspector-card">
+                  <p className="preview-kicker">Navigation</p>
+                  <h3>Sibling jump</h3>
+                  <button
+                    className="note-chip"
+                    type="button"
+                    onClick={() => void handleSelectNote(siblingTargetPath)}
+                  >
+                    ↔ {noteView?.fields.sibling}
+                  </button>
+                </section>
+              ) : null}
+
+              {activeDraft ? (
+                <section className="inspector-card">
+                  <p className="preview-kicker">Recovered draft</p>
+                  <h3>Pending review</h3>
+                  <p className="inspector-copy">{previewSnippet(activeDraft.content)}</p>
+                  <div className="tree-actions">
+                    <button
+                      type="button"
+                      onClick={() => void handleRestoreDraft(activeDraft)}
+                      disabled={!activeDraft.noteExists}
+                    >
+                      Restore draft
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDiscardDraft(activeDraft.notePath)}
+                    >
+                      Discard draft
+                    </button>
+                  </div>
+                </section>
+              ) : null}
+
+              {activeConflicts.length > 0 ? (
+                <section className="inspector-card">
+                  <p className="preview-kicker">Conflict review</p>
+                  <h3>{activeConflicts.length} active item{activeConflicts.length === 1 ? '' : 's'}</h3>
+                  <div className="inspector-conflicts">
+                    {activeConflicts.map((item) => (
+                      <article key={`${item.source}:${item.path}`} className="inspector-conflict">
+                        <strong>{conflictSourceLabel(item.source)}</strong>
+                        <p>{item.message}</p>
+                        <p>{item.blockedAction}</p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            clearConflictReview(item.path)
+                          }}
+                        >
+                          Dismiss review item
+                        </button>
+                      </article>
+                    ))}
+                  </div>
+                </section>
+              ) : null}
+            </div>
+          ) : (
+            <p className="workspace-placeholder">
+              Open a note to inspect its metadata, recovery state, and review actions.
+            </p>
+          )}
+        </aside>
       </section>
     </main>
   )
