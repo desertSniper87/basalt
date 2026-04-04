@@ -259,8 +259,8 @@
   Effort: L
   Blocks: Link Resolution Service, Refactor Service, Search Service
 
-- [ ] **Build RefactorService**
-  Description: Coordinate rename, move, delete, backlink rewrite, frontmatter mutation, graph refresh, search refresh, and domain-event emission as first-class workflows
+- [x] **Build RefactorService**
+  Description: A backend `RefactorService` now owns preview, rename, move, and delete workflow orchestration, including backlink rewrites, frontmatter mutation, metadata/search persistence updates, batched graph refresh scheduling, and workflow-domain event emission
   Area: backend
   Priority: P1
   Effort: L

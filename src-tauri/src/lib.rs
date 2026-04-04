@@ -295,6 +295,47 @@ struct RefreshCoordinatorState {
   generations: Arc<Mutex<HashMap<String, u64>>>,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum VaultJobKind {
+  WorkspaceRefresh,
+  MetadataGraphRefresh,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum VaultJobStatus {
+  Queued,
+  Running,
+  Completed,
+  Failed,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VaultJobRecord {
+  id: u64,
+  kind: VaultJobKind,
+  vault_root: String,
+  status: VaultJobStatus,
+  created_at_ms: i64,
+  started_at_ms: Option<i64>,
+  finished_at_ms: Option<i64>,
+  message: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VaultJobQueueStatus {
+  jobs: Vec<VaultJobRecord>,
+}
+
+#[derive(Default)]
+struct JobQueueState {
+  next_id: Arc<Mutex<u64>>,
+  jobs: Arc<Mutex<Vec<VaultJobRecord>>>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct MetadataGraphSummary {
@@ -330,6 +371,12 @@ struct RefactorPreview {
 
 struct FrontmatterMutationService<'a> {
   root: &'a Path,
+}
+
+struct RefactorService<'a> {
+  app: &'a tauri::AppHandle,
+  root: &'a Path,
+  frontmatter: FrontmatterMutationService<'a>,
 }
 
 struct MetadataStore<'a> {
@@ -415,6 +462,180 @@ impl<'a> FrontmatterMutationService<'a> {
       .unwrap_or("parent");
 
     Some(format!("[[{}]]", parent_name))
+  }
+}
+
+impl<'a> RefactorService<'a> {
+  fn new(app: &'a tauri::AppHandle, root: &'a Path) -> Self {
+    Self {
+      app,
+      root,
+      frontmatter: FrontmatterMutationService::new(root),
+    }
+  }
+
+  fn preview(&self, payload: RefactorPreviewPayload) -> Result<RefactorPreview, String> {
+    build_refactor_preview(self.app, self.root, payload)
+  }
+
+  fn rename_entry(&self, payload: RenameEntryPayload) -> Result<CreatedPath, String> {
+    let current_path = resolve_existing_path(self.root, &payload.path)?;
+
+    if current_path == self.root {
+      return Err("The vault root cannot be renamed.".into());
+    }
+
+    let parent = current_path
+      .parent()
+      .ok_or_else(|| "Unable to resolve the parent directory.".to_string())?;
+    let entry_name = normalize_note_name_for_target(
+      &current_path,
+      validate_entry_name(&payload.new_name)?,
+    );
+    let old_title = if current_path.is_file() && is_markdown_file(&current_path) {
+      Some(note_title_from_path(&current_path))
+    } else {
+      None
+    };
+    let new_title = if current_path.is_file() && is_markdown_file(&current_path) {
+      Some(entry_name.trim_end_matches(".md").to_string())
+    } else {
+      None
+    };
+    let target_path = parent.join(entry_name);
+
+    if target_path.exists() {
+      return Err("A file or folder with that name already exists.".into());
+    }
+
+    let old_relative_path = relative_vault_path(self.root, &current_path)?;
+    fs::rename(&current_path, &target_path).map_err(|error| error.to_string())?;
+
+    if target_path.is_dir() {
+      self.frontmatter.rewrite_directory_descendant_parents(&target_path)?;
+    }
+
+    let new_relative_path = relative_vault_path(self.root, &target_path)?;
+    MetadataStore::new(self.app).rename_entry(self.root, &old_relative_path, &new_relative_path)?;
+    emit_domain_event(
+      self.app,
+      "NoteRenamed",
+      "workflow",
+      vec![old_relative_path, new_relative_path.clone()],
+      Some("Entry renamed.".into()),
+    );
+    schedule_batched_refresh(
+      self.app,
+      self.root,
+      vec![new_relative_path.clone()],
+      "Batched write-through refresh settled after rename.",
+    );
+
+    if let (Some(old_title), Some(new_title)) = (old_title, new_title) {
+      if old_title != new_title {
+        let entries = MetadataStore::new(self.app).list_note_metadata_index(self.root)?;
+        for entry in entries {
+          if entry.path == new_relative_path {
+            continue;
+          }
+          let note_path = resolve_note_path(self.root, &entry.path)?;
+          let content = fs::read_to_string(&note_path).map_err(|error| error.to_string())?;
+          if let Some(updated) = rewrite_wikilink_targets(&content, &old_title, &new_title) {
+            write_atomic_file(&note_path, &updated)?;
+            MetadataStore::new(self.app).upsert_note(self.root, &note_path)?;
+          }
+        }
+      }
+    }
+
+    Ok(CreatedPath {
+      path: new_relative_path,
+    })
+  }
+
+  fn move_entry(&self, payload: MoveEntryPayload) -> Result<CreatedPath, String> {
+    let current_path = resolve_existing_path(self.root, &payload.path)?;
+
+    if current_path == self.root {
+      return Err("The vault root cannot be moved.".into());
+    }
+
+    let target_parent = resolve_directory_path(self.root, &payload.target_parent_path)?;
+
+    if current_path.is_dir() && target_parent.starts_with(&current_path) {
+      return Err("A folder cannot be moved into itself or its descendants.".into());
+    }
+
+    let file_name = current_path
+      .file_name()
+      .ok_or_else(|| "Unable to resolve the current entry name.".to_string())?;
+    let target_path = target_parent.join(file_name);
+
+    if target_path.exists() {
+      return Err("A file or folder already exists at the target location.".into());
+    }
+
+    let old_relative_path = relative_vault_path(self.root, &current_path)?;
+    fs::rename(&current_path, &target_path).map_err(|error| error.to_string())?;
+
+    if target_path.is_file() && is_markdown_file(&target_path) {
+      self.frontmatter.rewrite_note_parent(&target_path, &target_parent)?;
+    } else if target_path.is_dir() {
+      self.frontmatter.rewrite_directory_descendant_parents(&target_path)?;
+    }
+
+    let new_relative_path = relative_vault_path(self.root, &target_path)?;
+    MetadataStore::new(self.app).rename_entry(self.root, &old_relative_path, &new_relative_path)?;
+    emit_domain_event(
+      self.app,
+      "NoteRenamed",
+      "workflow",
+      vec![old_relative_path, new_relative_path.clone()],
+      Some("Entry moved.".into()),
+    );
+    schedule_batched_refresh(
+      self.app,
+      self.root,
+      vec![new_relative_path.clone()],
+      "Batched write-through refresh settled after move.",
+    );
+
+    Ok(CreatedPath {
+      path: new_relative_path,
+    })
+  }
+
+  fn delete_entry(&self, payload: DeleteEntryPayload) -> Result<DeletedPath, String> {
+    let current_path = resolve_existing_path(self.root, &payload.path)?;
+
+    if current_path == self.root {
+      return Err("The vault root cannot be deleted.".into());
+    }
+
+    let deleted_path = relative_vault_path(self.root, &current_path)?;
+
+    if current_path.is_dir() {
+      fs::remove_dir_all(&current_path).map_err(|error| error.to_string())?;
+    } else {
+      fs::remove_file(&current_path).map_err(|error| error.to_string())?;
+    }
+
+    MetadataStore::new(self.app).remove_entry(self.root, &deleted_path)?;
+    emit_domain_event(
+      self.app,
+      "NoteDeleted",
+      "workflow",
+      vec![deleted_path.clone()],
+      Some("Entry deleted.".into()),
+    );
+    schedule_batched_refresh(
+      self.app,
+      self.root,
+      vec![deleted_path.clone()],
+      "Batched write-through refresh settled after delete.",
+    );
+
+    Ok(DeletedPath { deleted_path })
   }
 }
 
@@ -989,6 +1210,85 @@ fn emit_domain_event(
       message,
     },
   );
+}
+
+fn current_time_ms() -> i64 {
+  MetadataStore::current_time_ms().unwrap_or(0)
+}
+
+fn enqueue_vault_job<F>(
+  app: &tauri::AppHandle,
+  vault_root: &Path,
+  kind: VaultJobKind,
+  work: F,
+) -> Result<u64, String>
+where
+  F: FnOnce(tauri::AppHandle, String) -> Result<(), String> + Send + 'static,
+{
+  let state = app.state::<JobQueueState>();
+  let job_id = {
+    let mut next_id = state
+      .next_id
+      .lock()
+      .map_err(|_| "Job queue id state lock poisoned.".to_string())?;
+    *next_id += 1;
+    *next_id
+  };
+
+  let vault_root_string = vault_root.to_string_lossy().to_string();
+  let record = VaultJobRecord {
+    id: job_id,
+    kind: kind.clone(),
+    vault_root: vault_root_string.clone(),
+    status: VaultJobStatus::Queued,
+    created_at_ms: current_time_ms(),
+    started_at_ms: None,
+    finished_at_ms: None,
+    message: Some("Queued".into()),
+  };
+  {
+    let mut jobs = state
+      .jobs
+      .lock()
+      .map_err(|_| "Job queue state lock poisoned.".to_string())?;
+    jobs.push(record);
+    if jobs.len() > 64 {
+      let drop_count = jobs.len().saturating_sub(64);
+      jobs.drain(0..drop_count);
+    }
+  }
+
+  let app_handle = app.clone();
+  let jobs = Arc::clone(&state.jobs);
+  std::thread::spawn(move || {
+    if let Ok(mut locked) = jobs.lock() {
+      if let Some(job) = locked.iter_mut().find(|job| job.id == job_id) {
+        job.status = VaultJobStatus::Running;
+        job.started_at_ms = Some(current_time_ms());
+        job.message = Some("Running".into());
+      }
+    }
+
+    let result = work(app_handle, vault_root_string.clone());
+
+    if let Ok(mut locked) = jobs.lock() {
+      if let Some(job) = locked.iter_mut().find(|job| job.id == job_id) {
+        job.finished_at_ms = Some(current_time_ms());
+        match result {
+          Ok(()) => {
+            job.status = VaultJobStatus::Completed;
+            job.message = Some("Completed".into());
+          }
+          Err(error) => {
+            job.status = VaultJobStatus::Failed;
+            job.message = Some(error);
+          }
+        }
+      }
+    }
+  });
+
+  Ok(job_id)
 }
 
 fn schedule_batched_refresh(
@@ -2388,9 +2688,28 @@ fn get_initial_state(
 fn refresh_metadata_graph(
   app: tauri::AppHandle,
   vault_root: String,
-) -> Result<MetadataGraphSummary, String> {
+) -> Result<u64, String> {
   let root = ensure_vault_root(&vault_root)?;
-  refresh_metadata_graph_snapshot(&app, &root)
+  enqueue_vault_job(
+    &app,
+    &root,
+    VaultJobKind::MetadataGraphRefresh,
+    move |app_handle, queued_root| {
+      let resolved_root = ensure_vault_root(&queued_root)?;
+      let summary = refresh_metadata_graph_snapshot(&app_handle, &resolved_root)?;
+      emit_domain_event(
+        &app_handle,
+        "IndexRefreshCompleted",
+        "job",
+        vec!["/".into()],
+        Some(format!(
+          "Queued metadata graph refresh completed; notes={}, links={}",
+          summary.note_count, summary.link_count
+        )),
+      );
+      Ok(())
+    },
+  )
 }
 
 #[tauri::command]
@@ -2419,7 +2738,7 @@ fn preview_refactor(
   payload: RefactorPreviewPayload,
 ) -> Result<RefactorPreview, String> {
   let root = ensure_vault_root(&vault_root)?;
-  build_refactor_preview(&app, &root, payload)
+  RefactorService::new(&app, &root).preview(payload)
 }
 
 #[tauri::command]
@@ -2571,11 +2890,12 @@ fn start_workspace_refresh(
   vault_root: String,
 ) -> Result<(), String> {
   let root = ensure_vault_root(&vault_root)?;
-  let app_handle = app.clone();
-  let background_root = root.to_string_lossy().to_string();
-
-  std::thread::spawn(move || {
-    if let Ok(hydration) = startup_hydrate(app_handle.clone(), background_root) {
+  let _ = enqueue_vault_job(
+    &app,
+    &root,
+    VaultJobKind::WorkspaceRefresh,
+    move |app_handle, queued_root| {
+      let hydration = startup_hydrate(app_handle.clone(), queued_root)?;
       let _ = app_handle.emit(
         "vault://hydration-event",
         ProgressiveHydration {
@@ -2583,10 +2903,23 @@ fn start_workspace_refresh(
           hydration,
         },
       );
-    }
-  });
+      Ok(())
+    },
+  )?;
 
   Ok(())
+}
+
+#[tauri::command]
+fn get_job_queue_status(
+  state: State<'_, JobQueueState>,
+) -> Result<VaultJobQueueStatus, String> {
+  let jobs = state
+    .jobs
+    .lock()
+    .map_err(|_| "Job queue state lock poisoned.".to_string())?
+    .clone();
+  Ok(VaultJobQueueStatus { jobs })
 }
 
 #[tauri::command]
@@ -2969,79 +3302,7 @@ fn rename_entry(
   payload: RenameEntryPayload,
 ) -> Result<CreatedPath, String> {
   let root = ensure_vault_root(&vault_root)?;
-  let frontmatter = FrontmatterMutationService::new(&root);
-  let current_path = resolve_existing_path(&root, &payload.path)?;
-
-  if current_path == root {
-    return Err("The vault root cannot be renamed.".into());
-  }
-
-  let parent = current_path
-    .parent()
-    .ok_or_else(|| "Unable to resolve the parent directory.".to_string())?;
-  let entry_name = normalize_note_name_for_target(
-    &current_path,
-    validate_entry_name(&payload.new_name)?,
-  );
-  let old_title = if current_path.is_file() && is_markdown_file(&current_path) {
-    Some(note_title_from_path(&current_path))
-  } else {
-    None
-  };
-  let new_title = if current_path.is_file() && is_markdown_file(&current_path) {
-    Some(entry_name.trim_end_matches(".md").to_string())
-  } else {
-    None
-  };
-  let target_path = parent.join(entry_name);
-
-  if target_path.exists() {
-    return Err("A file or folder with that name already exists.".into());
-  }
-
-  let old_relative_path = relative_vault_path(&root, &current_path)?;
-  fs::rename(&current_path, &target_path).map_err(|error| error.to_string())?;
-
-  if target_path.is_dir() {
-    frontmatter.rewrite_directory_descendant_parents(&target_path)?;
-  }
-
-  let new_relative_path = relative_vault_path(&root, &target_path)?;
-  MetadataStore::new(&app).rename_entry(&root, &old_relative_path, &new_relative_path)?;
-  emit_domain_event(
-    &app,
-    "NoteRenamed",
-    "workflow",
-    vec![old_relative_path, new_relative_path.clone()],
-    Some("Entry renamed.".into()),
-  );
-  schedule_batched_refresh(
-    &app,
-    &root,
-    vec![new_relative_path.clone()],
-    "Batched write-through refresh settled after rename.",
-  );
-
-  if let (Some(old_title), Some(new_title)) = (old_title, new_title) {
-    if old_title != new_title {
-      let entries = MetadataStore::new(&app).list_note_metadata_index(&root)?;
-      for entry in entries {
-        if entry.path == new_relative_path {
-          continue;
-        }
-        let note_path = resolve_note_path(&root, &entry.path)?;
-        let content = fs::read_to_string(&note_path).map_err(|error| error.to_string())?;
-        if let Some(updated) = rewrite_wikilink_targets(&content, &old_title, &new_title) {
-          write_atomic_file(&note_path, &updated)?;
-          MetadataStore::new(&app).upsert_note(&root, &note_path)?;
-        }
-      }
-    }
-  }
-
-  Ok(CreatedPath {
-    path: new_relative_path,
-  })
+  RefactorService::new(&app, &root).rename_entry(payload)
 }
 
 #[tauri::command]
@@ -3051,56 +3312,7 @@ fn move_entry(
   payload: MoveEntryPayload,
 ) -> Result<CreatedPath, String> {
   let root = ensure_vault_root(&vault_root)?;
-  let frontmatter = FrontmatterMutationService::new(&root);
-  let current_path = resolve_existing_path(&root, &payload.path)?;
-
-  if current_path == root {
-    return Err("The vault root cannot be moved.".into());
-  }
-
-  let target_parent = resolve_directory_path(&root, &payload.target_parent_path)?;
-
-  if current_path.is_dir() && target_parent.starts_with(&current_path) {
-    return Err("A folder cannot be moved into itself or its descendants.".into());
-  }
-
-  let file_name = current_path
-    .file_name()
-    .ok_or_else(|| "Unable to resolve the current entry name.".to_string())?;
-  let target_path = target_parent.join(file_name);
-
-  if target_path.exists() {
-    return Err("A file or folder already exists at the target location.".into());
-  }
-
-  let old_relative_path = relative_vault_path(&root, &current_path)?;
-  fs::rename(&current_path, &target_path).map_err(|error| error.to_string())?;
-
-  if target_path.is_file() && is_markdown_file(&target_path) {
-    frontmatter.rewrite_note_parent(&target_path, &target_parent)?;
-  } else if target_path.is_dir() {
-    frontmatter.rewrite_directory_descendant_parents(&target_path)?;
-  }
-
-  let new_relative_path = relative_vault_path(&root, &target_path)?;
-  MetadataStore::new(&app).rename_entry(&root, &old_relative_path, &new_relative_path)?;
-  emit_domain_event(
-    &app,
-    "NoteRenamed",
-    "workflow",
-    vec![old_relative_path, new_relative_path.clone()],
-    Some("Entry moved.".into()),
-  );
-  schedule_batched_refresh(
-    &app,
-    &root,
-    vec![new_relative_path.clone()],
-    "Batched write-through refresh settled after move.",
-  );
-
-  Ok(CreatedPath {
-    path: new_relative_path,
-  })
+  RefactorService::new(&app, &root).move_entry(payload)
 }
 
 #[tauri::command]
@@ -3110,36 +3322,7 @@ fn delete_entry(
   payload: DeleteEntryPayload,
 ) -> Result<DeletedPath, String> {
   let root = ensure_vault_root(&vault_root)?;
-  let current_path = resolve_existing_path(&root, &payload.path)?;
-
-  if current_path == root {
-    return Err("The vault root cannot be deleted.".into());
-  }
-
-  let deleted_path = relative_vault_path(&root, &current_path)?;
-
-  if current_path.is_dir() {
-    fs::remove_dir_all(&current_path).map_err(|error| error.to_string())?;
-  } else {
-    fs::remove_file(&current_path).map_err(|error| error.to_string())?;
-  }
-
-  MetadataStore::new(&app).remove_entry(&root, &deleted_path)?;
-  emit_domain_event(
-    &app,
-    "NoteDeleted",
-    "workflow",
-    vec![deleted_path.clone()],
-    Some("Entry deleted.".into()),
-  );
-  schedule_batched_refresh(
-    &app,
-    &root,
-    vec![deleted_path.clone()],
-    "Batched write-through refresh settled after delete.",
-  );
-
-  Ok(DeletedPath { deleted_path })
+  RefactorService::new(&app, &root).delete_entry(payload)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -3150,6 +3333,7 @@ pub fn run() {
     })
     .manage(MetadataGraphState::default())
     .manage(RefreshCoordinatorState::default())
+    .manage(JobQueueState::default())
     .plugin(tauri_plugin_dialog::init())
     .plugin(tauri_plugin_store::Builder::default().build())
     .setup(|app| {
@@ -3167,6 +3351,7 @@ pub fn run() {
       startup_hydrate,
       start_progressive_hydration,
       start_workspace_refresh,
+      get_job_queue_status,
       list_directory_tree,
       start_vault_watch,
       stop_vault_watch,
