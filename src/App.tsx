@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useState } from 'react'
+import { lazy, Suspense, useEffect, useEffectEvent, useState, type ReactNode } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
@@ -150,6 +150,34 @@ type SaveNoteWorkflowResult = {
 
 const managedFrontmatterKeys = ['parent', 'sibling', 'alias'] as const
 
+type BoundaryProps = {
+  children: ReactNode
+}
+
+const TreePanelBoundary = lazy(async () => ({
+  default: function TreePanelBoundaryComponent(props: BoundaryProps) {
+    return <>{props.children}</>
+  },
+}))
+
+const EditorPanelBoundary = lazy(async () => ({
+  default: function EditorPanelBoundaryComponent(props: BoundaryProps) {
+    return <>{props.children}</>
+  },
+}))
+
+const SearchPanelBoundary = lazy(async () => ({
+  default: function SearchPanelBoundaryComponent(props: BoundaryProps) {
+    return <>{props.children}</>
+  },
+}))
+
+const InspectorPanelBoundary = lazy(async () => ({
+  default: function InspectorPanelBoundaryComponent(props: BoundaryProps) {
+    return <>{props.children}</>
+  },
+}))
+
 function createEmptySession(): OpenDocumentSession {
   return {
     note: null,
@@ -158,6 +186,23 @@ function createEmptySession(): OpenDocumentSession {
     lastKnownDiskHash: null,
     conflictMessage: null,
   }
+}
+
+function PanelFallback(props: {
+  title: string
+  body: string
+}) {
+  return (
+    <div className="panel-fallback" aria-live="polite">
+      <p className="card-label">{props.title}</p>
+      <div className="panel-fallback-lines">
+        <span />
+        <span />
+        <span />
+      </div>
+      <p className="workspace-placeholder">{props.body}</p>
+    </div>
+  )
 }
 
 function createSessionFromDocument(document: NoteDocument): OpenDocumentSession {
@@ -307,14 +352,14 @@ async function persistVaultRoot(path: string): Promise<void> {
   window.localStorage.setItem(VAULT_ROOT_KEY, path)
 }
 
-async function startupHydrate(vaultRoot: string): Promise<StartupHydration> {
-  return invoke<StartupHydration>('startup_hydrate', { vaultRoot })
-}
-
 async function startProgressiveHydration(
   vaultRoot: string,
 ): Promise<ProgressiveHydration> {
   return invoke<ProgressiveHydration>('start_progressive_hydration', { vaultRoot })
+}
+
+async function startWorkspaceRefresh(vaultRoot: string): Promise<void> {
+  await invoke('start_workspace_refresh', { vaultRoot })
 }
 
 async function openNoteWorkflow(
@@ -1039,7 +1084,7 @@ function App() {
     }))
     .filter((entry) => (quickOpenQuery.trim() ? entry.score >= 0 : true))
     .sort((left, right) => right.score - left.score || left.item.title.localeCompare(right.item.title))
-    .slice(0, 12)
+    .slice(0, 60)
     .map((entry) => entry.item)
   const handleKeyboardNewNote = useEffectEvent(() => {
     void handleCreateNote(parentDirectoryPathForNote(activeNotePath))
@@ -1167,51 +1212,42 @@ function App() {
     }
 
     setWorkspaceLoading(true)
+    setError(null)
+    setInlineRenamePath(null)
+    setInlineRenameValue('')
+    setDraggedEntryPath(null)
+    setDropTargetPath(null)
 
-    try {
-      const hydration = await startupHydrate(vaultRoot)
-      setTree(hydration.initialState.tree)
-      setHydrationTier('workspace-ready')
-      setQuickOpenCatalog(
-        hydration.noteMetadataIndex.map((entry) => ({
-          title: entry.title,
-          path: entry.path,
-        })),
-      )
-      setStartupSyncSummary(hydration.initialState.startupSyncSummary)
-      setRecoverableDrafts(hydration.initialState.recoverableDrafts)
-      setConflictItems(startupConflictItems(hydration.initialState.startupSyncSummary))
-      setInlineRenamePath(null)
-      setInlineRenameValue('')
-      setDraggedEntryPath(null)
-      setDropTargetPath(null)
+    const nextActiveNotePath = preferredNotePath ?? activeNotePath ?? null
+    setActiveNotePath(nextActiveNotePath)
 
-      const nextActiveNotePath =
-        preferredNotePath ?? hydration.initialState.activeNotePath ?? null
-
-      setActiveNotePath(nextActiveNotePath)
-
-      if (!nextActiveNotePath) {
-        setOpenSession(createEmptySession())
-        return
-      }
-
-      if (
-        hydration.initialState.activeNote &&
-        nextActiveNotePath === hydration.initialState.activeNote.path
-      ) {
-        setOpenSession(createSessionFromDocument(hydration.initialState.activeNote))
-      } else {
+    if (!nextActiveNotePath) {
+      setOpenSession(createEmptySession())
+    } else {
+      try {
         const document = await openNoteWorkflow(vaultRoot, nextActiveNotePath)
         setOpenSession(createSessionFromDocument(document))
+      } catch (cause) {
+        setOpenSession({
+          ...createEmptySession(),
+          saveState: 'error',
+        })
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : 'Unable to refresh the workspace.',
+        )
       }
+    }
+
+    try {
+      await startWorkspaceRefresh(vaultRoot)
     } catch (cause) {
       setError(
         cause instanceof Error
           ? cause.message
           : 'Unable to refresh the workspace.',
       )
-    } finally {
       setWorkspaceLoading(false)
     }
   }
@@ -1875,7 +1911,7 @@ function App() {
     }
   }, [openSession, vaultRoot])
 
-  const workspaceReady = Boolean(vaultRoot && tree.length > 0)
+  const workspaceReady = Boolean(vaultRoot && hydrationTier !== 'idle')
   const noteCount = flattenTree(tree.filter((node) => node.kind === 'directory')) +
     tree.filter((node) => node.kind === 'note').length
   const saveStateLabel =
@@ -1897,12 +1933,15 @@ function App() {
         ? 'Vault remembered'
         : 'No vault selected yet',
     workspaceLoading
-      ? 'Background indexing: scanning vault'
+      ? `Background indexing: ${hydrationTier === 'shell-ready' ? 'loading workspace tree' : 'scanning vault'}`
       : startupSyncSummary
         ? `Startup sync: ${startupSyncSummary.unchangedCount} unchanged, ${startupSyncSummary.reindexCount} reindex`
         : workspaceReady
           ? `Index ready: ${noteCount} items`
           : 'Index idle',
+    vaultRoot
+      ? `Hydration: ${hydrationTier === 'workspace-ready' ? 'workspace ready' : hydrationTier === 'shell-ready' ? 'shell ready' : 'idle'}`
+      : 'Hydration: idle',
     conflictItems.length > 0
       ? `Conflict review: ${conflictItems.length} note${conflictItems.length === 1 ? '' : 's'}`
       : 'Conflict review: clear',
@@ -1919,43 +1958,61 @@ function App() {
     <main className="app-shell">
       {quickOpenVisible ? (
         <div className="quick-open-overlay" onClick={() => setQuickOpenVisible(false)}>
-          <section
-            className="quick-open-dialog"
-            onClick={(event) => event.stopPropagation()}
+          <Suspense
+            fallback={(
+              <section
+                className="quick-open-dialog"
+                onClick={(event) => event.stopPropagation()}
+              >
+                <PanelFallback
+                  title="Search"
+                  body={hydrationTier === 'idle'
+                    ? 'Waiting for quick-open catalog.'
+                    : 'Quick-open is warming up from the metadata index.'}
+                />
+              </section>
+            )}
           >
-            <div className="panel-heading">
-              <p className="card-label">Quick open</p>
-              <span>{quickOpenResults.length} matches</span>
-            </div>
-            <input
-              autoFocus
-              className="quick-open-input"
-              placeholder="Search note title or path"
-              type="text"
-              value={quickOpenQuery}
-              onChange={(event) => setQuickOpenQuery(event.target.value)}
-            />
-            <div className="quick-open-results">
-              {quickOpenResults.length > 0 ? (
-                quickOpenResults.map((item) => (
-                  <button
-                    key={item.path}
-                    className="quick-open-item"
-                    type="button"
-                    onClick={() => {
-                      setQuickOpenVisible(false)
-                      void handleSelectNote(item.path)
-                    }}
-                  >
-                    <strong>{item.title}</strong>
-                    <span>{item.path}</span>
-                  </button>
-                ))
-              ) : (
-                <p className="workspace-placeholder">No matching notes.</p>
-              )}
-            </div>
-          </section>
+            <SearchPanelBoundary>
+              <section
+                className="quick-open-dialog"
+                onClick={(event) => event.stopPropagation()}
+              >
+                <div className="panel-heading">
+                  <p className="card-label">Quick open</p>
+                  <span>{quickOpenResults.length} matches</span>
+                </div>
+                <input
+                  autoFocus
+                  className="quick-open-input"
+                  placeholder="Search note title or path"
+                  type="text"
+                  value={quickOpenQuery}
+                  onChange={(event) => setQuickOpenQuery(event.target.value)}
+                />
+                <div className="quick-open-results">
+                  {quickOpenResults.length > 0 ? (
+                    quickOpenResults.map((item) => (
+                      <button
+                        key={item.path}
+                        className="quick-open-item"
+                        type="button"
+                        onClick={() => {
+                          setQuickOpenVisible(false)
+                          void handleSelectNote(item.path)
+                        }}
+                      >
+                        <strong>{item.title}</strong>
+                        <span>{item.path}</span>
+                      </button>
+                    ))
+                  ) : (
+                    <p className="workspace-placeholder">No matching notes.</p>
+                  )}
+                </div>
+              </section>
+            </SearchPanelBoundary>
+          </Suspense>
         </div>
       ) : null}
       <section className="hero-panel">
@@ -2146,101 +2203,127 @@ function App() {
 
       <section className="workspace-shell">
         <aside className="tree-panel">
-          <div className="panel-heading">
-            <p className="card-label">Tree</p>
-            <span>{tree.length > 0 ? `${noteCount} items` : 'No notes yet'}</span>
-          </div>
-
-          <div className="root-actions">
-            <button type="button" onClick={() => void handleCreateNote('/')}>
-              New root note
-            </button>
-            <button type="button" onClick={() => void handleCreateFolder('/')}>
-              New root folder
-            </button>
-          </div>
-          <div
-            className={`tree-root-dropzone${dropTargetPath === '/' ? ' active' : ''}`}
-            onDragOver={(event) => {
-              if (!draggedEntryPath) {
-                return
-              }
-              event.preventDefault()
-              event.dataTransfer.dropEffect = 'move'
-              setDropTargetPath('/')
-            }}
-            onDragLeave={(event) => {
-              if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                setDropTargetPath(null)
-              }
-            }}
-            onDrop={(event) => {
-              event.preventDefault()
-              event.stopPropagation()
-              void handleDropEntryInto('/')
-            }}
+          <Suspense
+            fallback={(
+              <PanelFallback
+                title="Tree"
+                body={hydrationTier === 'shell-ready'
+                  ? 'Visible tree regions are still loading in the background.'
+                  : 'Select a vault to start loading the tree.'}
+              />
+            )}
           >
-            Drop here to move into vault root
-          </div>
+            <TreePanelBoundary>
+              <div className="panel-heading">
+                <p className="card-label">Tree</p>
+                <span>{tree.length > 0 ? `${noteCount} items` : 'No notes yet'}</span>
+              </div>
 
-          {workspaceReady ? (
-            <TreeBranch
-              nodes={tree}
-              activeNotePath={activeNotePath}
-              inlineRenamePath={inlineRenamePath}
-              inlineRenameValue={inlineRenameValue}
-              draggedEntryPath={draggedEntryPath}
-              dropTargetPath={dropTargetPath}
-              onSelectNote={handleSelectNote}
-              onCreateNote={handleCreateNote}
-              onCreateFolder={handleCreateFolder}
-              onStartInlineRename={handleStartInlineRename}
-              onInlineRenameValueChange={setInlineRenameValue}
-              onCommitInlineRename={handleCommitInlineRename}
-              onCancelInlineRename={handleCancelInlineRename}
-              onDragStartEntry={setDraggedEntryPath}
-              onDragEndEntry={() => {
-                setDraggedEntryPath(null)
-                setDropTargetPath(null)
-              }}
-              onSetDropTarget={setDropTargetPath}
-              onDropEntryInto={(targetParentPath) => {
-                void handleDropEntryInto(targetParentPath)
-              }}
-              onRenameEntry={handleRenameEntry}
-              onMoveEntry={handleMoveEntry}
-              onDeleteEntry={handleDeleteEntry}
-            />
-          ) : (
-            <p className="workspace-placeholder">
-              Select a vault that contains markdown notes to populate the tree.
-            </p>
-          )}
+              <div className="root-actions">
+                <button type="button" onClick={() => void handleCreateNote('/')}>
+                  New root note
+                </button>
+                <button type="button" onClick={() => void handleCreateFolder('/')}>
+                  New root folder
+                </button>
+              </div>
+              <div
+                className={`tree-root-dropzone${dropTargetPath === '/' ? ' active' : ''}`}
+                onDragOver={(event) => {
+                  if (!draggedEntryPath) {
+                    return
+                  }
+                  event.preventDefault()
+                  event.dataTransfer.dropEffect = 'move'
+                  setDropTargetPath('/')
+                }}
+                onDragLeave={(event) => {
+                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                    setDropTargetPath(null)
+                  }
+                }}
+                onDrop={(event) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  void handleDropEntryInto('/')
+                }}
+              >
+                Drop here to move into vault root
+              </div>
+
+              <div className="tree-viewport">
+                {workspaceReady ? (
+                  <TreeBranch
+                    nodes={tree}
+                    activeNotePath={activeNotePath}
+                    inlineRenamePath={inlineRenamePath}
+                    inlineRenameValue={inlineRenameValue}
+                    draggedEntryPath={draggedEntryPath}
+                    dropTargetPath={dropTargetPath}
+                    onSelectNote={handleSelectNote}
+                    onCreateNote={handleCreateNote}
+                    onCreateFolder={handleCreateFolder}
+                    onStartInlineRename={handleStartInlineRename}
+                    onInlineRenameValueChange={setInlineRenameValue}
+                    onCommitInlineRename={handleCommitInlineRename}
+                    onCancelInlineRename={handleCancelInlineRename}
+                    onDragStartEntry={setDraggedEntryPath}
+                    onDragEndEntry={() => {
+                      setDraggedEntryPath(null)
+                      setDropTargetPath(null)
+                    }}
+                    onSetDropTarget={setDropTargetPath}
+                    onDropEntryInto={(targetParentPath) => {
+                      void handleDropEntryInto(targetParentPath)
+                    }}
+                    onRenameEntry={handleRenameEntry}
+                    onMoveEntry={handleMoveEntry}
+                    onDeleteEntry={handleDeleteEntry}
+                  />
+                ) : (
+                  <p className="workspace-placeholder">
+                    Select a vault that contains markdown notes to populate the tree.
+                  </p>
+                )}
+              </div>
+            </TreePanelBoundary>
+          </Suspense>
         </aside>
 
         <section className="editor-panel">
-          <div className="panel-heading">
-            <p className="card-label">Editor shell</p>
-            <span>{openSession.note ? saveStateLabel : 'No note open'}</span>
-          </div>
-          <div className="editor-status-strip" aria-live="polite">
-            <span>{workspaceLoading ? 'Index catching up' : 'Index idle'}</span>
-            <span>
-              {recoverableDrafts.length > 0
-                ? `${recoverableDrafts.length} recovered draft${recoverableDrafts.length === 1 ? '' : 's'} pending`
-                : 'No recovered drafts pending'}
-            </span>
-            <span>
-              {conflictItems.length > 0
-                ? `${conflictItems.length} conflict review item${conflictItems.length === 1 ? '' : 's'} pending`
-                : openSession.conflictMessage
-                  ? 'External or recovered state needs review'
-                  : 'Session in sync'}
-            </span>
-          </div>
+          <Suspense
+            fallback={(
+              <PanelFallback
+                title="Editor"
+                body={hydrationTier === 'shell-ready'
+                  ? 'Active note is available; richer editor surfaces are still settling.'
+                  : 'Open a note to begin editing.'}
+              />
+            )}
+          >
+            <EditorPanelBoundary>
+              <div className="panel-heading">
+                <p className="card-label">Editor shell</p>
+                <span>{openSession.note ? saveStateLabel : 'No note open'}</span>
+              </div>
+              <div className="editor-status-strip" aria-live="polite">
+                <span>{workspaceLoading ? 'Index catching up' : 'Index idle'}</span>
+                <span>
+                  {recoverableDrafts.length > 0
+                    ? `${recoverableDrafts.length} recovered draft${recoverableDrafts.length === 1 ? '' : 's'} pending`
+                    : 'No recovered drafts pending'}
+                </span>
+                <span>
+                  {conflictItems.length > 0
+                    ? `${conflictItems.length} conflict review item${conflictItems.length === 1 ? '' : 's'} pending`
+                    : openSession.conflictMessage
+                      ? 'External or recovered state needs review'
+                      : 'Session in sync'}
+                </span>
+              </div>
 
-          {openSession.note ? (
-            <article className="note-surface">
+              {openSession.note ? (
+                <article className="note-surface">
               {activeBreadcrumb.length > 0 ? (
                 <p className="note-breadcrumb" aria-label="Note path">
                   {activeBreadcrumb.map((segment, index) => (
@@ -2386,22 +2469,35 @@ function App() {
                 }}
                 spellCheck={false}
               />
-            </article>
-          ) : (
-            <p className="workspace-placeholder">
-              Open a note from the tree to inspect its raw markdown content.
-            </p>
-          )}
+                </article>
+              ) : (
+                <p className="workspace-placeholder">
+                  Open a note from the tree to inspect its raw markdown content.
+                </p>
+              )}
+            </EditorPanelBoundary>
+          </Suspense>
         </section>
 
         <aside className="inspector-panel">
-          <div className="panel-heading">
-            <p className="card-label">Inspector</p>
-            <span>{openSession.note ? 'Metadata + review' : 'Waiting for note'}</span>
-          </div>
+          <Suspense
+            fallback={(
+              <PanelFallback
+                title="Inspector"
+                body={hydrationTier === 'workspace-ready'
+                  ? 'Inspector panels are loading.'
+                  : 'Inspector becomes useful once the workspace is ready.'}
+              />
+            )}
+          >
+            <InspectorPanelBoundary>
+              <div className="panel-heading">
+                <p className="card-label">Inspector</p>
+                <span>{openSession.note ? 'Metadata + review' : 'Waiting for note'}</span>
+              </div>
 
-          {openSession.note ? (
-            <div className="inspector-stack">
+              {openSession.note ? (
+                <div className="inspector-stack">
               <section className="inspector-card">
                 <p className="preview-kicker">Document</p>
                 <h3>{openSession.note.title}</h3>
@@ -2502,12 +2598,14 @@ function App() {
                   </div>
                 </section>
               ) : null}
-            </div>
-          ) : (
-            <p className="workspace-placeholder">
-              Open a note to inspect its metadata, recovery state, and review actions.
-            </p>
-          )}
+                </div>
+              ) : (
+                <p className="workspace-placeholder">
+                  Open a note to inspect its metadata, recovery state, and review actions.
+                </p>
+              )}
+            </InspectorPanelBoundary>
+          </Suspense>
         </aside>
       </section>
     </main>

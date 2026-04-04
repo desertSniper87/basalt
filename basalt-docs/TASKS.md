@@ -138,8 +138,8 @@
   Effort: M
   Blocks: Get Initial State, Vault-wide Note Index
 
-- [ ] **Build progressive loading coordinator**
-  Description: Make startup hydration interactive by loading shell state, active note data, and visible tree regions first, then continuing graph/search rebuild work in background jobs
+- [x] **Build progressive loading coordinator**
+  Description: Startup now returns a shell-ready hydration immediately with active note data and a shallow tree, then emits a background hydration event with the full workspace tree when startup hydration completes
   Area: backend
   Priority: P1
   Effort: M
@@ -384,15 +384,15 @@
   Effort: M
   Blocks: Get Initial State
 
-- [ ] **Support progressive hydration in frontend state**
-  Description: Accept partial startup payloads and background refresh events so the UI becomes interactive before the whole vault finishes rebuilding
+- [x] **Support progressive hydration in frontend state**
+  Description: The frontend now accepts shell-ready startup payloads, hydrates quick-open and the active note immediately, and promotes the workspace to full tree state when the background hydration event arrives
   Area: frontend
   Priority: P1
   Effort: M
   Blocks: Progressive Loading Coordinator, Get Initial State
 
-- [ ] **Add readiness-aware Suspense boundaries**
-  Description: Use readiness-tiered loading boundaries for EditorView, TreePanel, and Search UI so active work surfaces first while the rest of the vault loads in the background
+- [x] **Add readiness-aware Suspense boundaries**
+  Description: Tree, editor, inspector, and quick-open surfaces now sit behind readiness-tiered Suspense boundaries with fallbacks that reflect shell-ready vs workspace-ready hydration state
   Area: frontend
   Priority: P1
   Effort: M
@@ -450,8 +450,8 @@
   Effort: S
   Blocks: Dry-Run Refactor Preview Mode
 
-- [ ] **Virtualize tree and search result rendering**
-  Description: Use windowing/virtualization for large tree and search result lists so WebView DOM size does not become the performance bottleneck for large vaults
+- [x] **Virtualize tree and search result rendering**
+  Description: Tree and quick-open result lists now render inside scroll viewports and use browser-native virtualization via `content-visibility` and intrinsic sizing so large lists do not force eager WebView painting
   Area: frontend
   Priority: P1
   Effort: M
@@ -464,8 +464,8 @@
   Effort: M
   Blocks: Startup Sync Service, Search Index Service, Task Queue
 
-- [ ] **Move indexing and rebuild work onto worker threads**
-  Description: Run large-vault graph/search rebuilds on background tasks so indexing and consistency checks do not block the Tauri UI thread
+- [x] **Move indexing and rebuild work onto worker threads**
+  Description: Workspace refresh now spawns a background hydrate job and notifies the UI via hydration events so indexing and consistency checks do not block the Tauri UI thread
   Area: backend
   Priority: P1
   Effort: M

@@ -1492,6 +1492,30 @@ fn start_progressive_hydration(
 }
 
 #[tauri::command]
+fn start_workspace_refresh(
+  app: tauri::AppHandle,
+  vault_root: String,
+) -> Result<(), String> {
+  let root = ensure_vault_root(&vault_root)?;
+  let app_handle = app.clone();
+  let background_root = root.to_string_lossy().to_string();
+
+  std::thread::spawn(move || {
+    if let Ok(hydration) = startup_hydrate(app_handle.clone(), background_root) {
+      let _ = app_handle.emit(
+        "vault://hydration-event",
+        ProgressiveHydration {
+          readiness_tier: "workspace-ready".into(),
+          hydration,
+        },
+      );
+    }
+  });
+
+  Ok(())
+}
+
+#[tauri::command]
 fn open_note_workflow(
   vault_root: String,
   note_path: String,
@@ -1995,6 +2019,7 @@ pub fn run() {
       get_initial_state,
       startup_hydrate,
       start_progressive_hydration,
+      start_workspace_refresh,
       list_directory_tree,
       start_vault_watch,
       stop_vault_watch,

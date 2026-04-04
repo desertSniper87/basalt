@@ -55,6 +55,9 @@
 .quick-open-results {
   display: grid;
   gap: 0.6rem;
+  max-height: min(55vh, 32rem);
+  overflow: auto;
+  padding-right: 0.2rem;
 }
 
 .quick-open-item {
@@ -212,10 +215,22 @@
   margin: 0;
 }
 
+.tree-list li,
+.quick-open-item {
+  content-visibility: auto;
+  contain-intrinsic-size: 44px;
+}
+
 .tree-list ul {
   list-style: none;
   padding-left: 1rem;
   margin: 0.55rem 0 0;
+}
+
+.tree-viewport {
+  max-height: min(68vh, 56rem);
+  overflow: auto;
+  padding-right: 0.2rem;
 }
 
 .tree-directory summary {
@@ -324,6 +339,36 @@
 .tree-empty,
 .workspace-placeholder {
   color: var(--muted);
+}
+
+.panel-fallback {
+  display: grid;
+  gap: 0.9rem;
+  padding: 1rem 0;
+}
+
+.panel-fallback-lines {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.panel-fallback-lines span {
+  display: block;
+  height: 0.8rem;
+  border-radius: 999px;
+  background: rgba(240, 233, 223, 0.75);
+}
+
+.panel-fallback-lines span:nth-child(1) {
+  width: 82%;
+}
+
+.panel-fallback-lines span:nth-child(2) {
+  width: 68%;
+}
+
+.panel-fallback-lines span:nth-child(3) {
+  width: 56%;
 }
 
 .note-surface {
