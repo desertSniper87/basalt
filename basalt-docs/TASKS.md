@@ -345,8 +345,8 @@
 
 ### Core Editor
 
-- [ ] **Integrate Milkdown or TipTap as WYSIWYG editor**
-  Description: TipTap now drives the default note body editor with markdown round-tripping for headings, lists, blockquotes, fenced code blocks with language tags, standard links, wikilinks, wikilink heading/block references, embeds, and basic inline marks; rich-editor vault links now route through the normal note-open path, and `dataview`/`dataviewjs` fenced blocks are tagged and styled distinctly in the rich surface while richer custom Dataview node behavior still remains
+- [x] **Integrate Milkdown or TipTap as WYSIWYG editor**
+  Description: TipTap now drives the default note body editor with preserved markdown round-tripping for headings, lists, blockquotes, fenced code blocks with language tags, standard links, wikilinks, wikilink heading/block references, embeds, and basic inline marks; rich-editor vault links route through the normal note-open path, raw markdown remains behind an explicit fallback toggle, and `dataview`/`dataviewjs` fenced blocks render through a dedicated rich-editor node view
   Area: frontend
   Priority: P0
   Effort: L

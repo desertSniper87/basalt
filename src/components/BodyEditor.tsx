@@ -1,9 +1,43 @@
 import { useEffect } from 'react'
 import { mergeAttributes } from '@tiptap/core'
 import CodeBlock from '@tiptap/extension-code-block'
-import { EditorContent, useEditor } from '@tiptap/react'
+import {
+  EditorContent,
+  NodeViewContent,
+  NodeViewWrapper,
+  ReactNodeViewRenderer,
+  useEditor,
+  type NodeViewProps,
+} from '@tiptap/react'
 import Link from '@tiptap/extension-link'
 import StarterKit from '@tiptap/starter-kit'
+
+function DataviewCodeBlockView(props: NodeViewProps) {
+  const language = typeof props.node.attrs.language === 'string' ? props.node.attrs.language : 'dataview'
+  const isDataview = language === 'dataview' || language === 'dataviewjs'
+
+  if (!isDataview) {
+    return (
+      <NodeViewWrapper as="pre" className="wysiwyg-codeblock-node">
+        <code className="wysiwyg-codeblock-code">
+          <NodeViewContent className="wysiwyg-codeblock-content" />
+        </code>
+      </NodeViewWrapper>
+    )
+  }
+
+  return (
+    <NodeViewWrapper className="dataview-node" data-language={language}>
+      <div className="dataview-node-header" contentEditable={false}>
+        <span className="dataview-node-badge">{language}</span>
+        <span>{language === 'dataviewjs' ? 'JavaScript query block' : 'Live query block'}</span>
+      </div>
+      <div className="dataview-node-body">
+        <NodeViewContent className="dataview-node-content" />
+      </div>
+    </NodeViewWrapper>
+  )
+}
 
 const MarkdownCodeBlock = CodeBlock.extend({
   addAttributes() {
@@ -37,6 +71,9 @@ const MarkdownCodeBlock = CodeBlock.extend({
         0,
       ],
     ]
+  },
+  addNodeView() {
+    return ReactNodeViewRenderer(DataviewCodeBlockView)
   },
 })
 
