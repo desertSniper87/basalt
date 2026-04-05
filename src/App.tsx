@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { open } from '@tauri-apps/plugin-dialog'
 import { LazyStore } from '@tauri-apps/plugin-store'
+import { BodyEditor } from './components/BodyEditor'
 import './App.css'
 
 const VAULT_ROOT_KEY = 'vaultRoot'
@@ -1040,6 +1041,7 @@ function App() {
   const [dropTargetPath, setDropTargetPath] = useState<string | null>(null)
   const [quickOpenVisible, setQuickOpenVisible] = useState(false)
   const [quickOpenQuery, setQuickOpenQuery] = useState('')
+  const [showRawMarkdown, setShowRawMarkdown] = useState(false)
   const [quickOpenCatalog, setQuickOpenCatalog] = useState<QuickOpenItem[]>([])
   const [dataviewQueryResults, setDataviewQueryResults] = useState<Record<string, DataviewQueryResult>>({})
   const [noteLinkResolution, setNoteLinkResolution] = useState<NoteLinkResolution>({
@@ -1053,11 +1055,18 @@ function App() {
   const noteView = openSession.note
     ? splitManagedFrontmatter(openSession.draftContent)
     : null
+
+  useEffect(() => {
+    setShowRawMarkdown(false)
+  }, [openSession.note?.path])
   const dataviewBlocks = noteView ? extractDataviewBlocks(noteView.body) : []
   const currentNoteBody = noteView?.body ?? ''
   const currentOpenNotePath = openSession.note?.path ?? null
   const wikilinkTargets = noteLinkResolution.wikilinks
   const siblingTargetPath = noteLinkResolution.sibling?.resolvedPath ?? null
+  const resolvedEditorLinks = new Map(
+    [...noteLinkResolution.wikilinks, ...noteLinkResolution.embeds].map((target) => [target.raw, target]),
+  )
   const activeBreadcrumb = breadcrumbParts(activeNotePath)
   const quickOpenItems = quickOpenCatalog.length > 0
     ? quickOpenCatalog
@@ -2623,20 +2632,56 @@ function App() {
                   ))}
                 </section>
               ) : null}
-              <textarea
-                className="note-editor"
-                value={noteView?.body ?? openSession.draftContent}
-                onChange={(event) => {
+              <BodyEditor
+                body={noteView?.body ?? openSession.draftContent}
+                onChange={(body) => {
                   setOpenSession((current) =>
                     updateSessionDraft(current, buildManagedDocument({
                       fields: noteView?.fields ?? createEmptyFrontmatter(),
                       extraLines: noteView?.extraLines ?? [],
-                      body: event.target.value,
+                      body,
                     })),
                   )
                 }}
-                spellCheck={false}
+                onNavigateVaultLink={(target) => {
+                  const resolvedTarget = resolvedEditorLinks.get(target)
+                  if (resolvedTarget?.resolvedPath) {
+                    void handleSelectNote(resolvedTarget.resolvedPath)
+                  }
+                }}
               />
+              <div className="raw-markdown-controls">
+                <button
+                  className={`raw-markdown-toggle${showRawMarkdown ? ' active' : ''}`}
+                  type="button"
+                  onClick={() => setShowRawMarkdown((current) => !current)}
+                >
+                  {showRawMarkdown ? 'Hide raw markdown' : 'Show raw markdown fallback'}
+                </button>
+                <span>Keep this for edge-case recovery while the TipTap bridge matures.</span>
+              </div>
+              {showRawMarkdown ? (
+                <section className="raw-markdown-panel" aria-label="Raw markdown fallback">
+                  <div className="raw-markdown-panel-header">
+                    <span>Raw markdown fallback</span>
+                    <span>Direct body editing remains available here for debugging and parity checks.</span>
+                  </div>
+                  <textarea
+                    className="note-editor"
+                    value={noteView?.body ?? openSession.draftContent}
+                    onChange={(event) => {
+                      setOpenSession((current) =>
+                        updateSessionDraft(current, buildManagedDocument({
+                          fields: noteView?.fields ?? createEmptyFrontmatter(),
+                          extraLines: noteView?.extraLines ?? [],
+                          body: event.target.value,
+                        })),
+                      )
+                    }}
+                    spellCheck={false}
+                  />
+                </section>
+              ) : null}
                 </article>
               ) : (
                 <p className="workspace-placeholder">

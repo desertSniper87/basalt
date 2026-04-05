@@ -763,6 +763,236 @@
   overflow-wrap: anywhere;
 }
 
+.wysiwyg-scaffold {
+  margin-bottom: 1rem;
+  border: 1px solid var(--panel-border);
+  border-radius: 18px;
+  background: rgba(18, 19, 23, 0.86);
+  overflow: hidden;
+}
+
+.wysiwyg-scaffold-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  align-items: center;
+  padding: 0.8rem 1rem;
+  border-bottom: 1px solid var(--panel-border);
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.wysiwyg-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  padding: 0.8rem 1rem 0;
+}
+
+.wysiwyg-tool {
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 999px;
+  background: rgba(29, 32, 38, 0.96);
+  color: var(--body-color);
+  padding: 0.35rem 0.68rem;
+  font: inherit;
+  font-size: 0.72rem;
+  font-family: var(--label-font);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+}
+
+.wysiwyg-tool.active,
+.wysiwyg-tool:hover {
+  background: rgba(172, 199, 255, 0.08);
+  color: var(--accent);
+  border-color: rgba(172, 199, 255, 0.14);
+}
+
+.wysiwyg-badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 0.32rem 0.65rem;
+  background: rgba(172, 199, 255, 0.08);
+  border: 1px solid rgba(172, 199, 255, 0.14);
+  color: var(--accent);
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-family: var(--label-font);
+  font-weight: 600;
+}
+
+.wysiwyg-scaffold-body {
+  padding: 1rem 1.1rem;
+}
+
+.wysiwyg-editor-content {
+  color: var(--heading-color);
+  line-height: 1.7;
+  min-height: 8rem;
+  outline: none;
+}
+
+.wysiwyg-editor-content p {
+  margin: 0 0 0.85rem;
+}
+
+.wysiwyg-editor-content p:last-child {
+  margin-bottom: 0;
+}
+
+.wysiwyg-editor-content h1,
+.wysiwyg-editor-content h2,
+.wysiwyg-editor-content h3 {
+  color: var(--heading-color);
+  line-height: 1.15;
+  margin: 1.2rem 0 0.75rem;
+}
+
+.wysiwyg-editor-content ul,
+.wysiwyg-editor-content ol {
+  padding-left: 1.3rem;
+}
+
+.wysiwyg-editor-content blockquote {
+  margin: 0;
+  padding-left: 1rem;
+  border-left: 2px solid rgba(172, 199, 255, 0.24);
+  color: var(--muted);
+}
+
+.wysiwyg-editor-content a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: rgba(172, 199, 255, 0.3);
+  text-underline-offset: 0.18em;
+}
+
+.wysiwyg-editor-content a:hover {
+  text-decoration-color: rgba(172, 199, 255, 0.65);
+}
+
+.wysiwyg-editor-content a[href^='wikilink:'] {
+  text-decoration-style: dashed;
+}
+
+.wysiwyg-editor-content a[href^='embedlink:'] {
+  text-decoration-style: dashed;
+  font-style: italic;
+}
+
+.wysiwyg-editor-content pre {
+  margin: 0;
+  padding: 0.9rem 1rem;
+  border-radius: 14px;
+  background: rgba(13, 14, 17, 0.82);
+  border: 1px solid var(--panel-border);
+  color: var(--heading-color);
+  overflow: auto;
+}
+
+.wysiwyg-editor-content pre code[data-language]::before {
+  content: attr(data-language);
+  display: block;
+  margin-bottom: 0.65rem;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-family: var(--label-font);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.wysiwyg-editor-content pre[data-dataview-block] {
+  border-color: rgba(172, 199, 255, 0.28);
+  background:
+    linear-gradient(180deg, rgba(29, 32, 38, 0.98), rgba(13, 14, 17, 0.92));
+  box-shadow: inset 0 0 0 1px rgba(172, 199, 255, 0.05);
+}
+
+.wysiwyg-editor-content pre[data-dataview-block] code[data-language]::before {
+  color: var(--accent);
+}
+
+.wysiwyg-editor-content pre[data-dataview-block]::after {
+  content: "Dataview block";
+  display: block;
+  margin-top: 0.85rem;
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-family: var(--label-font);
+}
+
+.wysiwyg-editor-content pre[data-dataview-block='dataviewjs']::after {
+  content: "Dataview JS block";
+}
+
+.raw-markdown-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-top: 1rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-family: var(--label-font);
+}
+
+.raw-markdown-controls span {
+  color: var(--muted);
+}
+
+.raw-markdown-toggle {
+  border: 1px solid var(--panel-border);
+  border-radius: 999px;
+  padding: 0.55rem 0.9rem;
+  background: rgba(18, 19, 23, 0.76);
+  color: var(--muted);
+  font-family: var(--label-font);
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  transition: border-color 160ms ease, color 160ms ease, background 160ms ease;
+}
+
+.raw-markdown-toggle:hover,
+.raw-markdown-toggle.active {
+  border-color: rgba(172, 199, 255, 0.3);
+  color: var(--accent);
+  background: rgba(29, 32, 38, 0.96);
+}
+
+.raw-markdown-panel {
+  margin-top: 1rem;
+  border: 1px solid var(--panel-border);
+  border-radius: 18px;
+  background: rgba(18, 19, 23, 0.82);
+}
+
+.raw-markdown-panel-header {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.85rem 1rem;
+  border-bottom: 1px solid var(--panel-border);
+}
+
+.raw-markdown-panel-header span:first-child {
+  color: var(--muted);
+  font-family: var(--label-font);
+  font-size: 0.76rem;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+}
+
+.raw-markdown-panel-header span:last-child {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
 .note-editor {
   width: 100%;
   min-height: 360px;
